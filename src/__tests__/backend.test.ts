@@ -13,12 +13,18 @@ import {
   runDeskContractSuite,
 } from "@vibecontrols/plugin-sdk/desk/testing";
 
-import { samePlace, VisionDesk } from "../backend.js";
+import {
+  MAX_SEARCH_PIXELS,
+  samePlace,
+  sessionScale,
+  VisionDesk,
+} from "../backend.js";
 import type { CaptureVerdict } from "../capture.js";
 import { OcrError } from "../ocr.js";
 import { decodePng } from "../png.js";
 import {
   blank,
+  CALC_WINDOW,
   CALCULATOR,
   CALCULATOR_77,
   encode,
@@ -139,7 +145,7 @@ describe("image targets", () => {
     expect(desk.inputs).toEqual([]);
   });
 
-  test("searches the target's region, else the focused window, else nothing", async () => {
+  test("searches the target's region, else the focused window, else asks for a region", async () => {
     const { desk, act } = setup();
     const count = async (target: DeskImageTarget) =>
       (await act({ type: "find", target })).matches?.length;
@@ -149,7 +155,23 @@ describe("image targets", () => {
       await count({ ...IMAGE, region: { x: 780, y: 600, w: 100, h: 60 } }),
     ).toBe(1);
     desk.windows = [];
-    expect(await count(IMAGE)).toBe(0);
+    expect((await act({ type: "find", target: IMAGE })).error).toMatchObject({
+      code: "UNSUPPORTED_ON_DESK",
+      detail: { reason: "no_search_area" },
+    });
+  });
+
+  test("an area larger than the search limit needs a smaller region", async () => {
+    expect(MAX_SEARCH_PIXELS).toBe(4096 * 2160);
+    const desk = new FakeDesk();
+    const vision = new VisionDesk(desk, { maxSearchPixels: 100 * 60 });
+    const find = (target: DeskImageTarget) =>
+      vision.act({ type: "find", target }, context());
+    expect((await find(IMAGE)).error).toMatchObject({
+      code: "UNSUPPORTED_ON_DESK",
+      detail: { reason: "search_area_too_large" },
+    });
+    expect((await find({ ...IMAGE, region: KEY_7 })).ok).toBe(true);
   });
 
   test("find keeps to max and says so", async () => {
@@ -352,6 +374,43 @@ describe("refs", () => {
     );
   });
 
+  test("an action on a unique target keeps the refs of the last find; an ambiguous one replaces them", async () => {
+    const { desk, act } = setup();
+    const ref = await find(act);
+    const target = { by: "ref", ref } as const;
+    // A unique image target resolved for a click: the find's ref stays.
+    expect((await act({ type: "click", target: IMAGE })).ok).toBe(true);
+    expect((await act({ type: "click", target })).ok).toBe(true);
+    // A capture that fails keeps them too.
+    desk.windows = [];
+    expect((await act({ type: "click", target: IMAGE })).ok).toBe(false);
+    desk.windows = [CALC_WINDOW];
+    expect((await act({ type: "click", target })).ok).toBe(true);
+    // An ambiguous target hands out new refs in its candidates.
+    desk.screen = twoKeys();
+    const two = await act({ type: "click", target: IMAGE });
+    expect(two.error?.detail?.matches).toBe(2);
+    expect((await act({ type: "click", target })).error?.message).toContain(
+      "older find",
+    );
+  });
+
+  test("the scale hint comes from the desk's own session", async () => {
+    const sessions = [
+      { sessionKey: "other", scale: 2 },
+      { sessionKey: "desk-1", scale: 1 },
+    ];
+    expect(sessionScale(sessions, "desk-1")).toBe(1);
+    expect(sessionScale(sessions, "rdp-9")).toBeUndefined();
+    expect(sessionScale([{ scale: 1.5 }], "desk-1")).toBe(1.5);
+    const { desk, act } = setup();
+    Object.assign(desk, { sessions: async () => sessions });
+    expect(
+      (await act({ type: "find", target: { ...IMAGE, recordedScale: 1 } }))
+        .matches,
+    ).toHaveLength(1);
+  });
+
   test("a hovered key is still the same place", async () => {
     const { desk, act } = setup();
     const ref = await find(act);
@@ -501,12 +560,19 @@ describe("everything else passes through", () => {
     const vision = new VisionDesk(desk);
     const click = (target: DeskImageTarget) =>
       vision.act({ type: "click", target }, context());
-    expect((await click(IMAGE)).error?.detail).toEqual({ matches: 0 });
+    expect((await click(IMAGE)).error?.detail).toEqual({
+      reason: "no_search_area",
+    });
     expect((await click({ ...IMAGE, region: KEY_7 })).ok).toBe(true);
     expect(
       (await vision.act({ type: "type", text: "x", target: IMAGE }, context()))
-        .error?.code,
-    ).toBe("UNSUPPORTED_ON_DESK");
+        .error,
+    ).toMatchObject({
+      code: "UNSUPPORTED_ON_DESK",
+      message: "this x11 desk cannot type",
+    });
+    // `get` by picture works on a provider without `get`.
+    expect(vision.actions).toEqual(["screenshot", "click", "find", "get"]);
   });
 
   test("the app scope support is the provider's", () => {

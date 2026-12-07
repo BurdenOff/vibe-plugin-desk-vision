@@ -36,6 +36,10 @@ describe("text", () => {
   test("drops characters a person cannot see", () => {
     expect(cleanText(" Sa​ve‮ \n now\u0000 ")).toBe("Save now");
     expect(cleanText("x".repeat(5000))).toHaveLength(1000);
+    // The cap never splits a character into a lone surrogate.
+    const capped = cleanText(`${"x".repeat(999)}\u{1F600}y`);
+    expect(Array.from(capped)).toHaveLength(1000);
+    expect(capped.endsWith("\u{1F600}")).toBe(true);
     expect(comparable("“Don’t” – ﬁle")).toBe('"Don\'t" - file');
   });
 
@@ -112,6 +116,13 @@ describe("text", () => {
     expect(matchText(segments, "save", "exact")).toEqual([]);
     expect(matchText(segments, "​", "exact")).toEqual([]);
     expect(matchText(segments, "SAVE", "contains")).toHaveLength(2);
+    // A word that holds the text twice is still one place.
+    const twice = matchText(
+      segmentsOf([word("Username/Name", 0, 10)]),
+      "name",
+      "contains",
+    );
+    expect(twice).toHaveLength(1);
     expect(matchText(segments, "ve a", "contains")).toEqual([
       {
         text: "Save as",
@@ -225,6 +236,14 @@ describe("the OCR program", () => {
       ["7", { x: 200, y: 70, w: 10, h: 12 }],
     ]);
     expect(await read(30)).toEqual([["line", { x: 110, y: 70, w: 10, h: 12 }]]);
+    // On a HiDPI capture a line is twice as many image pixels high.
+    const hidpi = await found.engine.read(
+      image,
+      { x: 100, y: 50, w: 200, h: 60 },
+      signal,
+      { pixelRatio: 2 },
+    );
+    expect(hidpi.map((w) => w.text)).toEqual(["line"]);
     await expect(
       found.engine.read(image, { x: 0, y: 0, w: 9000, h: 9000 }, signal),
     ).rejects.toThrow("too large");
