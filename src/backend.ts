@@ -51,7 +51,7 @@ import { contrast, correlation, findImage, MIN_CONTRAST } from "./match.js";
 import { MIN_SIDE } from "./match.js";
 import { OcrError, type OcrEngine } from "./ocr.js";
 import { decodePng, PngError, type Raster } from "./png.js";
-import { matchText, segmentsOf } from "./text.js";
+import { cleanLines, matchText, segmentsOf } from "./text.js";
 
 /** The prefix of refs this desk hands out. The provider's own refs never start with it. */
 export const VISION_REF_PREFIX = "vis:";
@@ -373,7 +373,7 @@ export class VisionDesk implements DeskBackend {
             ? { ok: true, matches: [known.found.match], truncated: false }
             : known.result;
         }
-        const max = action.max ?? DESK_V3_LIMITS.findMaxDefault;
+        const max = findLimit(action.max);
         const search = await this.search(target, max, context);
         if (!search.ok) return search.result;
         return {
@@ -401,7 +401,7 @@ export class VisionDesk implements DeskBackend {
         if (!read.ok) return read.result;
         return {
           ok: true,
-          value: read.text.lines.map(({ text }) => text).join("\n"),
+          value: cleanLines(read.text.lines.map(({ text }) => text)),
         };
       }
       case "click":
@@ -448,6 +448,17 @@ export class VisionDesk implements DeskBackend {
     });
     if (!search.ok) return search;
     const [only] = search.found;
+    if (search.crowded) {
+      return fail(
+        "TARGET_NOT_FOUND",
+        "too many places on the screen look like the target; give it a region",
+        {
+          matches: search.total,
+          reason: "too_many_lookalikes",
+          ...(only ? { candidates: search.found.map((f) => f.match) } : {}),
+        },
+      );
+    }
     if (!only || search.total !== 1) {
       return fail(
         "TARGET_NOT_FOUND",
@@ -539,7 +550,15 @@ export class VisionDesk implements DeskBackend {
     context: ActContext,
     options: { keepRefs: "always" | "ambiguous" } = { keepRefs: "always" },
   ): Promise<
-    { ok: true; found: Found[]; total: number; truncated: boolean } | Failed
+    | {
+        ok: true;
+        found: Found[];
+        total: number;
+        truncated: boolean;
+        /** The image search may have left a real match out (`ImageSearchResult.crowded`). */
+        crowded: boolean;
+      }
+    | Failed
   > {
     if (target.by !== "image" && target.by !== "text") {
       return fail("UNSUPPORTED_ON_DESK", "not an image or OCR target");
@@ -580,16 +599,18 @@ export class VisionDesk implements DeskBackend {
       name?: string;
       segment?: string;
     }> = [];
+    let crowded = false;
     if (target.by === "image" && picture) {
       // One more than can be kept shows that there are more.
-      const { matches } = await findImage(frame.image, picture.image, {
+      const image = await findImage(frame.image, picture.image, {
         region: area,
         threshold: target.threshold ?? DESK_V3_LIMITS.imageThresholdDefault,
         max: DESK_V3_LIMITS.findMax + 1,
         expectedScale: await this.expectedScale(target, context),
         signal: context.signal,
       });
-      places.push(...matches.map(({ bounds }) => ({ bounds })));
+      crowded = image.crowded;
+      places.push(...image.matches.map(({ bounds }) => ({ bounds })));
     } else if (target.by === "text" && ocr) {
       const words = await ocr.read(frame.image, area, context.signal, {
         pixelRatio: frame.pixelRatio,
@@ -614,14 +635,15 @@ export class VisionDesk implements DeskBackend {
       const found = this.keep(frame, target, place);
       refs.set(found.match.ref, found);
     }
-    if (options.keepRefs === "always" || places.length > 1) {
+    if (options.keepRefs === "always" || places.length > 1 || crowded) {
       this.found.set(context.deskId, refs);
     }
     return {
       ok: true,
       found: [...refs.values()],
       total: places.length,
-      truncated: places.length > max,
+      truncated: places.length > max || crowded,
+      crowded,
     };
   }
 
@@ -693,6 +715,20 @@ export function sessionScale(
   return session?.scale;
 }
 
+/**
+ * How many matches a `find` keeps: the request's `max` when it is a whole
+ * number from 1 to the contract's `findMax`, else the contract default. The
+ * desk guard checks `max` already; this keeps an in-process caller to the
+ * same bound, since every kept match holds a ref and a crop of the screen.
+ */
+export function findLimit(max: unknown): number {
+  const { findMax, findMaxDefault } = DESK_V3_LIMITS;
+  if (typeof max !== "number" || !Number.isInteger(max) || max < 1) {
+    return findMaxDefault;
+  }
+  return Math.min(max, findMax);
+}
+
 /** Decode and check the picture of an image target. It comes from a workflow, so nothing about it is trusted. */
 function readPicture(
   target: DeskImageTarget,
@@ -701,7 +737,12 @@ function readPicture(
     fail("TARGET_NOT_FOUND", message, { matches: 0, reason: "image_invalid" });
   const { imageThresholdMin, imageThresholdMax, imagePixels, imagePngBytes } =
     DESK_V3_LIMITS;
-  const { threshold, pngBase64 } = target;
+  const { threshold } = target;
+  // The target comes from a workflow: check the type the contract promises.
+  const pngBase64: unknown = target.pngBase64;
+  if (typeof pngBase64 !== "string" || pngBase64.length === 0) {
+    return invalid("the target image is missing");
+  }
   if (
     threshold !== undefined &&
     !(threshold >= imageThresholdMin && threshold <= imageThresholdMax)

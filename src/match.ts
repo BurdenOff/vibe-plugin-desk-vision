@@ -388,12 +388,26 @@ export function contrast(image: Raster): number {
   return norm / Math.sqrt(values.length);
 }
 
+/** What an image search found. */
+export interface ImageSearchResult {
+  /** At most `max` matches, in reading order. */
+  matches: ImageMatch[];
+  /** More matches exist than were returned, or the list may be incomplete (`crowded`). */
+  truncated: boolean;
+  /**
+   * More places looked like the picture than the search compares at full
+   * size, so a real match may be missing from `matches`. A caller that needs
+   * exactly one match must treat this as ambiguous.
+   */
+  crowded: boolean;
+}
+
 /** The positions of `picture` in `screen`, in reading order. */
 export async function findImage(
   screen: Raster,
   picture: Raster,
   search: ImageSearch,
-): Promise<{ matches: ImageMatch[]; truncated: boolean }> {
+): Promise<ImageSearchResult> {
   const { region, threshold, signal } = search;
   const pacer = new Pacer(signal);
   const area = crop(screen, region);
@@ -401,6 +415,9 @@ export async function findImage(
   const shrunk: Shrunk[] = [];
   const expected = search.expectedScale ?? 1;
   let comparisons = 0;
+  // More places looked like the picture than are compared at full size, so a
+  // real match may have been left out: the matches are not the whole list.
+  let crowded = false;
 
   /** The screen halved `levels` times. */
   const screenAt = async (levels: number): Promise<Shrunk> => {
@@ -464,13 +481,17 @@ export async function findImage(
     positions.sort((a, b) => b.score - a.score);
     let candidates: Position[] = [];
     for (const position of positions) {
-      if (candidates.length >= MAX_CANDIDATES) break;
       const near = candidates.some(
         ({ x, y }) =>
           Math.abs(x - position.x) < factor &&
           Math.abs(y - position.y) < factor,
       );
-      if (!near) candidates.push(position);
+      if (near) continue;
+      if (candidates.length >= MAX_CANDIDATES) {
+        crowded = true;
+        break;
+      }
+      candidates.push(position);
     }
 
     // A neighbouring starting point can score best, so a candidate may be
@@ -537,8 +558,9 @@ export async function findImage(
           y: match.bounds.y + region.y,
         },
       })),
-      truncated: kept.length > search.max,
+      truncated: kept.length > search.max || crowded,
+      crowded,
     };
   }
-  return { matches: [], truncated: false };
+  return { matches: [], truncated: crowded, crowded };
 }
