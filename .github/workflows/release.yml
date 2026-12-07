@@ -1,0 +1,114 @@
+# vendored from algoshred/ci-workflows@8c122aab48d563baea1e6be0e42c71ddfa26a614 # v2026.1202.1
+# source: templates/plugin/release.yml, adapted for npm trusted publishing
+# (BOFF-17508) and for the preview -> latest release order of the RPA plan
+# (section 1 item 5, package P6-07, BOFF-18810).
+#
+# Release caller for @vibecontrols/vibe-plugin-desk-vision.
+#
+# - A push to main publishes the next free CalVer (YYYY.MDD.PATCH) under the
+#   npm dist-tag `preview`. The agent catalogue pins an exact version and
+#   integrity, so a preview release never reaches a machine by itself.
+# - Promotion: dispatch this workflow with `dist-tag: latest` once a preview
+#   release passed its desk checks. Trusted publishing can only publish, not
+#   move a dist-tag, so promotion publishes the next free version of the same
+#   commit under `latest`; that version is the one the catalogue pins, after
+#   its signature check.
+# - A pushed CalVer tag releases exactly that version (under `preview`).
+#
+# node-lib-release.yml runs a frozen install, `boff sanity --force`, stamps the
+# version, rebuilds, signs the package (VIBE_PLUGIN_SIGNING_KEY_ID /
+# VIBE_PLUGIN_SIGNING_KEY, key vc-plugins-2026-11; the agent refuses an
+# unsigned desk package, so never clear the variable), verifies the packed
+# tarball and publishes it from a GitHub-hosted runner through npm trusted
+# publishing. common-release-finalize.yml then waits until npm serves the
+# version, verifies the tarball digest, tags the commit and creates the GitHub
+# Release.
+#
+# Publishing switches (repository variables):
+# - NPM_PUBLISH_ENABLED: until it is `true`, every run is a dry run: it
+#   builds, signs and packs the tarball (artifact of the build job) and
+#   publishes nothing.
+# - NPM_AUTH_MODE: `oidc` (the default, npm trusted publishing, no npm token)
+#   or `token`. npm accepts a trusted-publisher registration only for a
+#   package that exists, so the first versions publish with `token`, which
+#   passes the org secret NPM_TOKEN to the hosted publish job only, as
+#   vibe-plugin-desk-x11 did for its first publish. Then a maintainer with an
+#   npm session on the @vibecontrols scope registers the trusted publisher:
+#     npm trust github @vibecontrols/vibe-plugin-desk-vision --file release.yml --repo Algoshred/vibe-plugin-desk-vision --allow-publish --yes
+#   and deletes NPM_AUTH_MODE (back to oidc) within two days, so a publish
+#   from this file keeps the registration from expiring.
+# Renaming this file breaks publishing until the registration is changed.
+# package.json "repository" must stay at
+# git+https://github.com/Algoshred/vibe-plugin-desk-vision.git.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - '[0-9][0-9][0-9][0-9].[0-9]*.[0-9]*'
+    # Documentation-only pushes do not publish a new version. This workflow
+    # never emits PR Gate, so the filter cannot wedge a required check.
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - '.gitignore'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: CalVer version to release (YYYY.MDD.PATCH). Empty = next free patch for today.
+        required: false
+        type: string
+        default: ''
+      dist-tag:
+        description: npm dist-tag. `preview` first; `latest` only to promote a preview release that passed its desk checks.
+        required: false
+        type: choice
+        options: [preview, latest]
+        default: preview
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    uses: ./.github/workflows/ci-workflows--node-lib-release.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      # Every plugin publishes as @vibecontrols/<repository name>; the release
+      # fails if package.json says otherwise.
+      package-name: '@vibecontrols/${{ github.event.repository.name }}'
+      version: ${{ inputs.version || '' }}
+      dist-tag: ${{ inputs.dist-tag || 'preview' }}
+      # oidc unless the repository variable NPM_AUTH_MODE is `token` (first publish, see above).
+      auth-mode: ${{ vars.NPM_AUTH_MODE == 'token' && 'token' || 'oidc' }}
+      # A private source repository: npm rejects --provenance (E422).
+      provenance: false
+      verify-command: ./node_modules/.bin/boff sanity --force
+      # Dry run until the repository variable NPM_PUBLISH_ENABLED is `true` (see above).
+      dry-run: ${{ vars.NPM_PUBLISH_ENABLED != 'true' }}
+      signing-key-id: ${{ vars.VIBE_PLUGIN_SIGNING_KEY_ID || '' }}
+    secrets:
+      # Only in token mode; under oidc no npm write token reaches the workflow.
+      NPM_TOKEN: ${{ vars.NPM_AUTH_MODE == 'token' && secrets.NPM_TOKEN || '' }}
+      # The build job's install reads with this, so the write token is used only by the publish job.
+      NPM_READ_TOKEN: ${{ secrets.NPM_READ_TOKEN }}
+      PLUGIN_SIGNING_KEY: ${{ secrets.VIBE_PLUGIN_SIGNING_KEY }}
+
+  finalize:
+    needs: publish
+    if: vars.NPM_PUBLISH_ENABLED == 'true'
+    uses: ./.github/workflows/ci-workflows--common-release-finalize.yml
+    permissions:
+      contents: write
+    with:
+      registry: npm
+      package-name: ${{ needs.publish.outputs.package-name }}
+      version: ${{ needs.publish.outputs.version }}
