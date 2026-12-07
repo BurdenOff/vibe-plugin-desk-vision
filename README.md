@@ -21,6 +21,8 @@ const guard = createDeskGuard(backend, options); // the guard goes outside
 
 Wrap once per provider, and put the wrapped desk inside the guard, so fencing, idempotency, timeouts, consent and the kill switch cover each vision action as one action.
 
+The wiring, including `DESK_PROVIDERS` and the Windows and macOS `captureCheck`, is tracked in BOFF-19303 (vibe-plugin-desk lane, P2-04a).
+
 ## Install
 
 ```bash
@@ -30,7 +32,7 @@ sudo apt install tesseract-ocr   # Ubuntu and Debian, for OCR targets
 
 Desk plugins are never trusted by default, so the install asks for confirmation (`--yes` confirms in a non-interactive run), and the agent loads the plugin only when its `vibe-plugin.sig.json` verifies against the agent's trust root.
 
-Without Tesseract 5 the plugin starts, logs a warning and offers image targets only. Tesseract is looked for in `/usr/bin` and `/usr/local/bin` (Linux), `/opt/homebrew/bin` and `/usr/local/bin` (macOS) and `C:\Program Files\Tesseract-OCR` (Windows), never on `PATH`.
+Until the robot installers ship it (BOFF-19307: a `tesseract-ocr` dependency in the Linux `.deb`, a bundled Tesseract 5 in the Windows MSI), Tesseract is a manual install. Without Tesseract 5 the plugin starts, logs a warning and offers image targets only. Tesseract is looked for in `/usr/bin` and `/usr/local/bin` (Linux), `/opt/homebrew/bin` and `/usr/local/bin` (macOS) and `C:\Program Files\Tesseract-OCR` (Windows), never on `PATH`.
 
 ## Configuration
 
@@ -80,7 +82,7 @@ Actions with other targets pass through to the provider unchanged.
 
 - A push to `main` that changes more than documentation runs `.github/workflows/release.yml`. It stamps the next free CalVer version, runs `boff sanity --force`, builds, signs the package with the `VIBE_PLUGIN_SIGNING_KEY` secret under the key id in `VIBE_PLUGIN_SIGNING_KEY_ID` (`vc-plugins-2026-11`), checks the packed tarball the way the agent does, and publishes it to npm under the **`preview`** dist-tag.
 - **Promotion:** after a preview release passed its desk check, dispatch the workflow with `dist-tag: latest`. It publishes the next free version of the same commit under `latest`. Check that version with the agent's verifier, then move the agent catalogue pin to it.
-- **First publish:** until the repository variable `NPM_PUBLISH_ENABLED` is `true`, every run is a dry run. npm registers a trusted publisher only for a package that exists, so the first versions publish with the repository variable `NPM_AUTH_MODE=token`. Then a maintainer with an npm session on the `@vibecontrols` scope runs `npm trust github @vibecontrols/vibe-plugin-desk-vision --file release.yml --repo Algoshred/vibe-plugin-desk-vision --allow-publish --yes` and deletes `NPM_AUTH_MODE`.
+- **First publish:** until the repository variable `NPM_PUBLISH_ENABLED` is `true`, every run is a dry run. npm registers a trusted publisher only for a package that exists, so the first versions publish with the repository variable `NPM_AUTH_MODE=token`. Then a maintainer with an npm session on the `@vibecontrols` scope runs `npm trust github @vibecontrols/vibe-plugin-desk-vision --file release.yml --repo Algoshred/vibe-plugin-desk-vision --allow-publish --yes` and deletes `NPM_AUTH_MODE` (tracked in BOFF-19304).
 - Never clear `VIBE_PLUGIN_SIGNING_KEY_ID` to get a release through: the agent refuses an unsigned desk plugin.
 
 ## Development
