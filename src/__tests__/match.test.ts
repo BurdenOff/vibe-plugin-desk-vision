@@ -132,6 +132,31 @@ describe("findImage", () => {
     expect(truncated).toBe(true);
   });
 
+  test("finds a picture whose contrast is all at its edge", async () => {
+    // An empty field: a flat inside and a 1 pixel border. Shrunk without its
+    // edge it would be flat and match nothing.
+    const field = (w: number, h: number): Raster => {
+      const image = blank(w, h, 255);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          if (x === 0 || y === 0 || x === w - 1 || y === h - 1) {
+            image.rgb.fill(0, (y * w + x) * 3, (y * w + x) * 3 + 3);
+          }
+        }
+      }
+      return image;
+    };
+    for (const [w, h, x, y] of [
+      [48, 48, 137, 61],
+      [200, 24, 101, 203],
+    ] as const) {
+      const on = blank(400, 300, 255);
+      paste(on, field(w, h), x, y);
+      const { matches } = await find(on, field(w, h));
+      expect(matches.map((m) => m.bounds)).toEqual([{ x, y, w, h }]);
+    }
+  });
+
   test("a picture larger than the screen matches nothing", async () => {
     expect((await find(blank(30, 30), part(KEY_7))).matches).toEqual([]);
   });

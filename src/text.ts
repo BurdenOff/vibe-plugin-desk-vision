@@ -46,7 +46,9 @@ const INVISIBLE = /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}]/gu;
 
 /** Screen text as it may leave the desk: visible characters, single spaces, capped. */
 export function cleanText(text: string, max = MAX_SEGMENT_CHARS): string {
-  return text.replace(/\s+/gu, " ").replace(INVISIBLE, "").trim().slice(0, max);
+  const clean = text.replace(/\s+/gu, " ").replace(INVISIBLE, "").trim();
+  // Cut by code points, so no character is split into a lone surrogate.
+  return clean.length <= max ? clean : Array.from(clean).slice(0, max).join("");
 }
 
 /** The form two texts are compared in: typographic quotes, dashes and ligatures are plain. */
@@ -197,6 +199,9 @@ export function matchText(
   const needle = wanted.toLowerCase();
   const matches: TextMatch[] = [];
   for (const segment of segments) {
+    // The words of each match so far: a needle found twice in the same
+    // words is one place on the screen, not two.
+    const seen = new Set<string>();
     // Where each word starts and ends in the joined, comparable text.
     let joined = "";
     const spans = segment.words.map((word) => {
@@ -214,6 +219,11 @@ export function matchText(
         .filter((span) => span.start < at + needle.length && span.end > at)
         .map((span) => span.word);
       if (held.length === 0) continue;
+      const key = held
+        .map((word) => spans.findIndex((s) => s.word === word))
+        .join(",");
+      if (seen.has(key)) continue;
+      seen.add(key);
       matches.push({
         text: cleanText(held.map((word) => word.text).join(" ")),
         bounds: union(held.map((word) => word.bounds)),

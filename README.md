@@ -55,13 +55,15 @@ Actions with other targets pass through to the provider unchanged.
 - **One match or nothing.** Zero or several matches is `TARGET_NOT_FOUND` with `detail.matches`, and nothing is clicked. Several matches also list up to five `detail.candidates`.
 - **Where it looks.** In the target's `region`, else in the focused window.
 - **Checked again before acting.** The place is captured again right before the action. If it changed, the action is refused.
-- **Refs** live until the next `find` or `snapshot`.
+- **Refs** live until the next `find` or `snapshot`. Several matches for a `click`, `type`, `scroll` or `get` also replace them (with the refs in `detail.candidates`); a single match leaves them as they are.
+- **Search area.** At most 4096 by 2160 image pixels are searched at once; a larger window needs a `region`. Without a `region` and without a focused window, the target is refused with `no_search_area`.
 - **Images.** The default threshold is 0.9. The expected scale is tried first (from `recordedScale` and the display scale now), then 0.5 to 2 times that. Colours count. A search of a 1920 by 1080 screenshot takes 100 to 300 ms; a screen full of noise or video can take 2 seconds.
 - **OCR.** `exact` matches a whole label with its letter case; `contains` matches a part in any case. A window takes about 1 second to read. In a field with the keyboard focus the text cursor can be read as `|`, so use `contains` there. Very small or disabled (gray) text can be missed.
 
 | `detail.reason`                                                         | Meaning                                                                                     |
 | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | `image_invalid` (`TARGET_NOT_FOUND`)                                    | The target's picture is damaged, too large, smaller than 6 pixels or blank                  |
+| `no_search_area`, `search_area_too_large` (`UNSUPPORTED_ON_DESK`)       | No region and no focused window, or an area over 4096 by 2160 pixels: give a `region`       |
 | `screenshot_unmasked`, `screenshot_empty`, `screenshot_unreadable`      | The provider's screenshot cannot be used (`DESK_UNAVAILABLE`)                               |
 | `capture_check_missing`, `capture_contaminated`, `capture_inconclusive` | The on-machine capture check is missing or did not approve the capture (`DESK_UNAVAILABLE`) |
 | `ocr_failed`                                                            | Tesseract did not start, failed or took longer than 30 seconds (`DESK_UNAVAILABLE`)         |
