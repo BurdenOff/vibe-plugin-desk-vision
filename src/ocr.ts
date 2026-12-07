@@ -146,7 +146,13 @@ export interface OcrEngine {
     image: Raster,
     region: DeskBounds,
     signal: AbortSignal,
+    options?: OcrReadOptions,
   ): Promise<OcrWord[]>;
+}
+
+export interface OcrReadOptions {
+  /** Image pixels per screen pixel of the capture (2 on a HiDPI display). Default 1. */
+  pixelRatio?: number;
 }
 
 /** Screen text is small for an OCR engine, so the picture is enlarged: 3 times, or less for a large region. */
@@ -173,14 +179,19 @@ export class TesseractEngine implements OcrEngine {
     image: Raster,
     region: DeskBounds,
     signal: AbortSignal,
+    options: OcrReadOptions = {},
   ): Promise<OcrWord[]> {
     if (region.w * region.h > OCR_LIMITS.maxInputPixels) {
       throw new OcrError("the region is too large to read");
     }
     const factor = enlargement(region);
     const input = toPgm(crop(image, region), factor);
+    // The region is in image pixels; the line height is in screen pixels.
+    const screenHeight = region.h / (options.pixelRatio ?? 1);
     const layouts =
-      region.h <= OCR_LIMITS.singleLineHeight ? LAYOUTS.line : LAYOUTS.window;
+      screenHeight <= OCR_LIMITS.singleLineHeight
+        ? LAYOUTS.line
+        : LAYOUTS.window;
     const stop = new AbortController();
     const readings = await Promise.all(
       layouts.map(async (layout) => {

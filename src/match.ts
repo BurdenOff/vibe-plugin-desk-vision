@@ -207,6 +207,8 @@ async function coarse(
   const count = picked.length;
   const { values, norm } = sample;
   let compared = 0;
+  // A flat sample has no likeness score anywhere (0 / 0).
+  if (norm < 1e-3) return { positions: [], comparisons: 0 };
 
   const deviation = pattern.norm / Math.sqrt(area);
   const low = (deviation * CONTRAST_SHARE) ** 2;
@@ -249,7 +251,8 @@ async function coarse(
     for (let x = 0; x < columns; x++) {
       const at = y * columns + x;
       const score = scores[at]!;
-      if (score < lowest) continue;
+      // Also skips a score that is not a number.
+      if (!(score >= lowest)) continue;
       let best = true;
       for (let dy = -1; dy <= 1 && best; dy++) {
         for (let dx = -1; dx <= 1; dx++) {
@@ -317,6 +320,55 @@ function shrinkFrom(
   return out;
 }
 
+/**
+ * Smallest standard deviation (0 to 255) of a shrunk part of the picture. A
+ * picture whose contrast is all at its edge, such as an empty field with a
+ * thin border, loses that edge when the part is cut out and shrunk.
+ */
+const MIN_PART_CONTRAST = 1;
+
+function flat(pattern: Pattern): boolean {
+  return pattern.norm / Math.sqrt(pattern.values.length) < MIN_PART_CONTRAST;
+}
+
+/**
+ * The shrunk parts of the picture compared on the shrunk screen, one per
+ * starting point, with the levels and margin they were made with. Each part
+ * leaves out a margin, so the comparison never takes in what is next to a
+ * copy; when that leaves a part flat, the margin is kept, and when a part is
+ * still flat, the picture is shrunk less.
+ */
+function phaseParts(
+  gray: Gray,
+  most: number,
+): {
+  levels: number;
+  parts: Array<{ left: number; top: number; pattern: Pattern }>;
+} {
+  for (let levels = most; ; levels--) {
+    const factor = 1 << levels;
+    // Two starting points a side for a factor of 2 or 4, four for 8 or 16.
+    const phases = factor === 1 ? 1 : factor <= 4 ? 2 : 4;
+    // The nearest one is at most this far off.
+    const margin = (factor / phases) >> 1;
+    for (const cut of margin > 0 ? [margin, 0] : [0]) {
+      const parts: Array<{ left: number; top: number; pattern: Pattern }> = [];
+      for (let py = 0; py < phases; py++) {
+        for (let px = 0; px < phases; px++) {
+          const left = cut + (px * factor) / phases;
+          const top = cut + (py * factor) / phases;
+          const pattern = patternOf(shrinkFrom(gray, left, top, levels, cut));
+          parts.push({ left, top, pattern });
+        }
+      }
+      // At full size the part is the whole picture, which has contrast.
+      if (levels === 0 || !parts.some(({ pattern }) => flat(pattern))) {
+        return { levels, parts };
+      }
+    }
+  }
+}
+
 /** How often both images are halved before the first comparison. */
 export function levelsFor(width: number, height: number): number {
   let levels = 0;
@@ -336,12 +388,26 @@ export function contrast(image: Raster): number {
   return norm / Math.sqrt(values.length);
 }
 
+/** What an image search found. */
+export interface ImageSearchResult {
+  /** At most `max` matches, in reading order. */
+  matches: ImageMatch[];
+  /** More matches exist than were returned, or the list may be incomplete (`crowded`). */
+  truncated: boolean;
+  /**
+   * More places looked like the picture than the search compares at full
+   * size, so a real match may be missing from `matches`. A caller that needs
+   * exactly one match must treat this as ambiguous.
+   */
+  crowded: boolean;
+}
+
 /** The positions of `picture` in `screen`, in reading order. */
 export async function findImage(
   screen: Raster,
   picture: Raster,
   search: ImageSearch,
-): Promise<{ matches: ImageMatch[]; truncated: boolean }> {
+): Promise<ImageSearchResult> {
   const { region, threshold, signal } = search;
   const pacer = new Pacer(signal);
   const area = crop(screen, region);
@@ -349,6 +415,9 @@ export async function findImage(
   const shrunk: Shrunk[] = [];
   const expected = search.expectedScale ?? 1;
   let comparisons = 0;
+  // More places looked like the picture than are compared at full size, so a
+  // real match may have been left out: the matches are not the whole list.
+  let crowded = false;
 
   /** The screen halved `levels` times. */
   const screenAt = async (levels: number): Promise<Shrunk> => {
@@ -392,43 +461,37 @@ export async function findImage(
       }
       return [...kept.values()];
     };
-    const levels = levelsFor(width, height);
+    const gray = toGray(scaled);
+    const { levels, parts } = phaseParts(gray, levelsFor(width, height));
     const factor = 1 << levels;
     const small = await screenAt(levels);
-    const gray = toGray(scaled);
-    // Two starting points a side for a factor of 2 or 4, four for 8 or 16.
-    const phases = factor === 1 ? 1 : factor <= 4 ? 2 : 4;
-    // The nearest one is at most this far off. That much of the picture's edge
-    // is left out, so the comparison never takes in what is next to a copy.
-    const margin = (factor / phases) >> 1;
     const positions: Position[] = [];
-    for (let py = 0; py < phases; py++) {
-      for (let px = 0; px < phases; px++) {
-        const left = margin + (px * factor) / phases;
-        const top = margin + (py * factor) / phases;
-        const part = patternOf(shrinkFrom(gray, left, top, levels, margin));
-        const found = await coarse(
-          small,
-          part,
-          Math.max(0.2, threshold - COARSE_SLACK),
-          pacer,
-        );
-        comparisons += found.comparisons;
-        for (const { x, y, score } of found.positions) {
-          positions.push({ x: x * factor - left, y: y * factor - top, score });
-        }
+    for (const { left, top, pattern: part } of parts) {
+      const found = await coarse(
+        small,
+        part,
+        Math.max(0.2, threshold - COARSE_SLACK),
+        pacer,
+      );
+      comparisons += found.comparisons;
+      for (const { x, y, score } of found.positions) {
+        positions.push({ x: x * factor - left, y: y * factor - top, score });
       }
     }
     positions.sort((a, b) => b.score - a.score);
     let candidates: Position[] = [];
     for (const position of positions) {
-      if (candidates.length >= MAX_CANDIDATES) break;
       const near = candidates.some(
         ({ x, y }) =>
           Math.abs(x - position.x) < factor &&
           Math.abs(y - position.y) < factor,
       );
-      if (!near) candidates.push(position);
+      if (near) continue;
+      if (candidates.length >= MAX_CANDIDATES) {
+        crowded = true;
+        break;
+      }
+      candidates.push(position);
     }
 
     // A neighbouring starting point can score best, so a candidate may be
@@ -495,8 +558,9 @@ export async function findImage(
           y: match.bounds.y + region.y,
         },
       })),
-      truncated: kept.length > search.max,
+      truncated: kept.length > search.max || crowded,
+      crowded,
     };
   }
-  return { matches: [], truncated: false };
+  return { matches: [], truncated: crowded, crowded };
 }
