@@ -36,7 +36,7 @@
     "@burdenoff/toolchain": "2026.1203.2",
     "@types/bun": "^1.4.4",
     "eslint": "^9.39.5",
-    "knip": "^6.44.1",
+    "knip": "^6.51.0",
     "rimraf": "^6.1.4",
     "typescript": "6.0.3"
   },
