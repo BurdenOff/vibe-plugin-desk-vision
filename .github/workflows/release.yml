@@ -112,3 +112,10 @@ jobs:
       registry: npm
       package-name: ${{ needs.publish.outputs.package-name }}
       version: ${{ needs.publish.outputs.version }}
+      # The same dist-tag the publish job used. finalize defaults to `latest`,
+      # so without this every `preview` release waited for npm to move
+      # `latest` to the new version, which never happens, and failed after
+      # 600 s with the version published but no git tag or GitHub Release
+      # (release run 47773581612 for 2026.1207.3; the same fix as
+      # vibe-plugin-desk-terminal, BOFF-19240) (BOFF-19302).
+      dist-tag: ${{ inputs.dist-tag || 'preview' }}
