@@ -51,6 +51,18 @@ export function cleanText(text: string, max = MAX_SEGMENT_CHARS): string {
   return clean.length <= max ? clean : Array.from(clean).slice(0, max).join("");
 }
 
+/**
+ * Lines of screen text as one value, one line each, capped as a whole at
+ * {@link MAX_SEGMENT_CHARS} like a single segment. Each line is cleaned
+ * already; this keeps a large area full of text to the same bound.
+ */
+export function cleanLines(lines: readonly string[]): string {
+  const joined = lines.join("\n");
+  return joined.length <= MAX_SEGMENT_CHARS
+    ? joined
+    : Array.from(joined).slice(0, MAX_SEGMENT_CHARS).join("");
+}
+
 /** The form two texts are compared in: typographic quotes, dashes and ligatures are plain. */
 export function comparable(text: string): string {
   return cleanText(text.normalize("NFKC"))

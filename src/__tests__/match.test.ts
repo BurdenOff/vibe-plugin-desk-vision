@@ -52,11 +52,12 @@ describe("findImage on the golden 1920 by 1080 screenshot", () => {
       let fastest = Infinity;
       for (let i = 0; i < 4; i++) {
         const start = performance.now();
-        const { matches, truncated } = await find(screen, picture);
+        const { matches, truncated, crowded } = await find(screen, picture);
         fastest = Math.min(fastest, performance.now() - start);
         expect(matches.map((m) => m.bounds)).toEqual([bounds]);
         expect(matches[0]!.score).toBeGreaterThan(0.99);
         expect(truncated).toBe(false);
+        expect(crowded).toBe(false);
       }
       expect(fastest).toBeLessThan(500);
     });
@@ -130,6 +131,29 @@ describe("findImage", () => {
     const { matches, truncated } = await find(on, part(KEY_7), { max: 2 });
     expect(matches.map((m) => m.bounds.x)).toEqual([10, 110]);
     expect(truncated).toBe(true);
+  });
+
+  test("says when more places look like the picture than it compares", async () => {
+    // 220 copies: more than the 150 places compared at full size, so a match
+    // left out cannot be ruled out.
+    const icon = part(KEY_7);
+    const on = blank(20 * 70, 11 * 50);
+    for (let row = 0; row < 11; row++) {
+      for (let column = 0; column < 20; column++) {
+        paste(on, icon, column * 70, row * 50);
+      }
+    }
+    const crowded = await find(on, icon, { max: 51 });
+    expect(crowded.crowded).toBe(true);
+    expect(crowded.truncated).toBe(true);
+    expect(crowded.matches.length).toBeGreaterThan(0);
+    // The same picture a few times is not crowded.
+    const few = await find(on, icon, {
+      region: { x: 0, y: 0, w: 210, h: 50 },
+      max: 51,
+    });
+    expect(few).toMatchObject({ crowded: false, truncated: false });
+    expect(few.matches).toHaveLength(3);
   });
 
   test("finds a picture whose contrast is all at its edge", async () => {

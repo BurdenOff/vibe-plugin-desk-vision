@@ -14,6 +14,7 @@ import {
 } from "@vibecontrols/plugin-sdk/desk/testing";
 
 import {
+  findLimit,
   MAX_SEARCH_PIXELS,
   samePlace,
   sessionScale,
@@ -190,6 +191,52 @@ describe("image targets", () => {
     ]);
   });
 
+  test("one match or nothing also holds when too many places look alike", async () => {
+    const { desk, act } = setup();
+    const screen = blank(1920, 1080);
+    const key = part(KEY_7);
+    for (let row = 0; row < 11; row++) {
+      for (let column = 0; column < 20; column++) {
+        paste(screen, key, 100 + column * 70, 300 + row * 50);
+      }
+    }
+    desk.screen = encode(screen);
+    const region = { x: 100, y: 300, w: 1400, h: 550 };
+    const refused = await act({
+      type: "click",
+      target: { ...IMAGE, region },
+    });
+    expect(refused.error).toMatchObject({
+      code: "TARGET_NOT_FOUND",
+      detail: { reason: "too_many_lookalikes" },
+    });
+    expect(desk.inputs).toEqual([]);
+    const found = await act({
+      type: "find",
+      target: { ...IMAGE, region },
+      max: 5,
+    });
+    expect(found).toMatchObject({ ok: true, truncated: true });
+    expect(found.matches).toHaveLength(5);
+  });
+
+  test("find keeps between 1 and 50 matches", async () => {
+    expect(findLimit(undefined)).toBe(10);
+    expect(findLimit(3)).toBe(3);
+    expect(findLimit(50)).toBe(50);
+    expect(findLimit(5000)).toBe(50);
+    for (const bad of [0, -1, 2.5, Number.NaN, Infinity, "7", null]) {
+      expect(findLimit(bad)).toBe(10);
+    }
+    const words = Array.from({ length: 80 }, (_, i) =>
+      word("Open", 800 + (i % 8) * 100, 320 + Math.floor(i / 8) * 40),
+    );
+    const { act } = setup(words);
+    const found = await act({ type: "find", target: text("Open"), max: 5000 });
+    expect(found).toMatchObject({ ok: true, truncated: true });
+    expect(found.matches).toHaveLength(50);
+  });
+
   test("refuses a picture that is damaged, tiny, blank or too large", async () => {
     const { desk, act } = setup();
     const refuse = async (more: Partial<DeskImageTarget>) => {
@@ -215,6 +262,14 @@ describe("image targets", () => {
       "too large",
     );
     expect(await refuse({ threshold: 0.1 })).toContain("threshold");
+    // The target comes from a workflow, so its type is not trusted either.
+    const missing = { by: "image", pngBase64: 7 } as unknown as DeskImageTarget;
+    expect((await act({ type: "click", target: missing })).error).toMatchObject(
+      {
+        message: "the target image is missing",
+        detail: { reason: "image_invalid" },
+      },
+    );
     expect(desk.log).toEqual([]);
   });
 
@@ -277,6 +332,12 @@ describe("text targets read by OCR", () => {
     expect((await get("text")).value).toBe("7");
     expect(ocr.regions).toEqual([KEY_7]);
     expect((await get("name")).value).toBeNull();
+    // Many lines of text inside the match are capped as a whole.
+    ocr.words = Array.from({ length: 40 }, (_, i) =>
+      word("x".repeat(100), 800, 300 + i * 20, 800),
+    );
+    const long = (await get("text")).value;
+    expect(typeof long === "string" && Array.from(long).length).toBe(1_000);
     ocr.error = new OcrError("the OCR engine took too long");
     expect((await get("text")).error?.detail).toEqual({ reason: "ocr_failed" });
   });
