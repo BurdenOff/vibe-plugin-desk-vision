@@ -1,0 +1,23 @@
+{
+  "source": "algoshred/ci-workflows",
+  "sha": "8c122aab48d563baea1e6be0e42c71ddfa26a614",
+  "version": "v2026.1202.1",
+  "files": {
+    ".github/actions/ci-workflows/common/gitleaks-scan/action.yml": "f6f12401e280a780f627b70d570d3be1b9c82ac3caf70d80a1e837d0496798bf",
+    ".github/actions/ci-workflows/common/gitleaks-scan/scan.sh": "1671a0370d4da60d48a528f81b9dd28002234a034b92504848a6d75fe29fd36c",
+    ".github/actions/ci-workflows/common/publish-junit/action.yml": "97ee0c16fdb50e51f161c82fb6d4fd825eb580162eafe0de88857b91909f8860",
+    ".github/actions/ci-workflows/common/restore-sanity-cache/action.yml": "9bb0c094fc8534e444e8f2601c07b089e1c88849709e31ff856a322995d72032",
+    ".github/actions/ci-workflows/common/setup-bun-install/action.yml": "dcbdb88306ab3338a01f25bb9e37eaf68785b71eeb8d30487e3a98b9fb80d69c",
+    ".github/actions/ci-workflows/common/setup-bun-install/lockfile-guard.sh": "e9fd10162dba16a3948859fbec3736ccf898f0c34fc909b0c89e83b10c1d37bb",
+    ".github/actions/ci-workflows/common/setup-trivy/action.yml": "cb3bb67bfad51a7be1b2a3529a10e3f17ff33d9743f931b43ecc5f913b5e568e",
+    ".github/actions/ci-workflows/common/setup-trivy/install.sh": "59acb09de74fa09ddab685158777ff2d941fd18eed8edaec21b08037d2cb527e",
+    ".github/actions/ci-workflows/node-lib/sign-plugin/action.yml": "58b74a3cd1ac97502fa3582191c4ad35756d30339bd660635e8add66cfadb29f",
+    ".github/actions/ci-workflows/node-lib/sign-plugin/sign.ts": "8c4668c5356f316aa18a5f4f787e927951de1a7dcf7ae903836e08066d475b68",
+    ".github/workflows/ci-workflows--common-release-finalize.yml": "ae626df46dedb03158b8d02a9c82ff287d8165cfa2185a4682877f124501c8fc",
+    ".github/workflows/ci-workflows--common-security-scan.yml": "6da9549d1d2bcc8a912d1cc5594394ea62d89c1da54f1592e9da3f78b4c69813",
+    ".github/workflows/ci-workflows--node-lib-release.yml": "5055b1a254467389ae39713c7968ba2801c0e6c164a7de4742e4a43337605345",
+    ".github/workflows/ci-workflows--plugin-pr-check.yml": "5b306fa4f888ac7091ed6dc7e488b39ff434c82f99191f2761ee717c72b2463b",
+    ".github/workflows/pr-check.yml": "38c9697d463ebcbeb3e891b8ddc509ce5a89733d13d6c47323257b5c7ee2479b",
+    ".github/workflows/release.yml": "df91187c4441b1a9427f1a0e65b90e7efe9e83ed66161750c07f5321352dc043"
+  }
+}
