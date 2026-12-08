@@ -17,7 +17,16 @@ import type { DeskBounds } from "@vibecontrols/plugin-sdk/desk";
 
 import { crop, toPgm } from "./image.js";
 import type { Raster } from "./png.js";
-import { mergeWords, type OcrWord, parseTsv } from "./text.js";
+import {
+  MAX_OCR_SEGMENTS,
+  MAX_OCR_TOTAL_CHARS,
+  MAX_OCR_WORDS,
+  MAX_OCR_WORK_STEPS,
+  MAX_TSV_ROWS,
+  mergeWords,
+  type OcrWord,
+  parseTsv,
+} from "./text.js";
 
 /** Where the operating systems' Tesseract packages install the program. */
 export const TESSERACT_PATHS: Readonly<Record<string, readonly string[]>> = {
@@ -37,6 +46,16 @@ export const OCR_LIMITS = {
   maxInputPixels: 36_000_000,
   /** A region up to this many screen pixels high is read as one line of text. */
   singleLineHeight: 40,
+  /** Maximum parsed and merged words per read. */
+  maxWords: MAX_OCR_WORDS,
+  /** Maximum grouped line/block segments per read. */
+  maxSegments: MAX_OCR_SEGMENTS,
+  /** Maximum total output characters retained per read. */
+  maxTotalChars: MAX_OCR_TOTAL_CHARS,
+  /** Maximum TSV rows scanned per layout pass. */
+  maxRows: MAX_TSV_ROWS,
+  /** Maximum inner-loop comparison steps during OCR post-processing. */
+  maxWorkSteps: MAX_OCR_WORK_STEPS,
 } as const;
 
 /**
@@ -193,6 +212,7 @@ export class TesseractEngine implements OcrEngine {
         ? LAYOUTS.line
         : LAYOUTS.window;
     const stop = new AbortController();
+    const combinedSignal = AbortSignal.any([signal, stop.signal]);
     const readings = await Promise.all(
       layouts.map(async (layout) => {
         const tsv = await runProgram(
@@ -215,16 +235,26 @@ export class TesseractEngine implements OcrEngine {
           ],
           {
             input,
-            signal: AbortSignal.any([signal, stop.signal]),
+            signal: combinedSignal,
             timeoutMs: OCR_LIMITS.timeoutMs,
             maxOutputBytes: OCR_LIMITS.maxOutputBytes,
           },
         );
-        return parseTsv(tsv.toString("utf8"));
+        return parseTsv(tsv.toString("utf8"), {
+          signal: combinedSignal,
+          maxWords: OCR_LIMITS.maxWords,
+          maxRows: OCR_LIMITS.maxRows,
+          maxTotalChars: OCR_LIMITS.maxTotalChars,
+        });
       }),
       // One failed reading ends the other.
     ).finally(() => stop.abort());
-    return mergeWords(readings.flat()).map((word) => ({
+    signal.throwIfAborted();
+    return mergeWords(readings.flat(), {
+      signal,
+      maxWords: OCR_LIMITS.maxWords,
+      maxWorkSteps: OCR_LIMITS.maxWorkSteps,
+    }).map((word) => ({
       ...word,
       bounds: {
         x: region.x + Math.floor(word.bounds.x / factor),

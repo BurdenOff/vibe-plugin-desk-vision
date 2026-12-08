@@ -21,11 +21,19 @@ import { decodePng, PngError, type Raster } from "./png.js";
 /** The desks whose own masking is enough. */
 const SELF_MASKING_KINDS: ReadonlySet<string> = new Set(["x11"]);
 
-/** The largest screenshot: two 8K screens. */
+/** Maximum compressed screenshot PNG size accepted before capture check or decode. */
+export const MAX_PNG_BYTES = 32 * 1024 * 1024;
+
+/** Maximum decoded working-memory bytes permitted for a screenshot PNG. */
+export const MAX_DECODED_BYTES = 256 * 1024 * 1024;
+
+/** The largest screenshot: two 8K screens, subject to compressed and decoded byte caps. */
 const SCREEN_LIMITS = {
   maxWidth: 32_767,
   maxHeight: 32_767,
   maxPixels: 68_000_000,
+  maxBytes: MAX_PNG_BYTES,
+  maxDecodedBytes: MAX_DECODED_BYTES,
 } as const;
 
 /** What the on-machine check says about one capture. */
@@ -96,6 +104,12 @@ export async function captureFrame(
   if (!shot.ok) return { ok: false, result: shot };
   if (!shot.screenshotPng || shot.screenshotPng.length === 0) {
     return refuse("screenshot_empty", "the screenshot was empty");
+  }
+  if (shot.screenshotPng.byteLength > MAX_PNG_BYTES) {
+    return refuse(
+      "screenshot_too_large",
+      "the screenshot exceeds the maximum allowed size",
+    );
   }
   if (shot.text !== undefined && shot.text !== "") {
     return refuse(
