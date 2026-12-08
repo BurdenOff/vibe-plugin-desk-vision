@@ -15,8 +15,10 @@ import { decodePng } from "../png.js";
 import {
   cleanText,
   comparable,
+  MAX_OCR_WORDS,
   matchText,
   mergeWords,
+  OcrBudgetError,
   parseTsv,
   segmentsOf,
 } from "../text.js";
@@ -130,6 +132,94 @@ describe("text", () => {
         bounds: { x: 10, y: 50, w: 53, h: 12 },
       },
     ]);
+  });
+
+  test("enforces OCR word, segment, match, output, and work budgets and honours abort", () => {
+    const tsvRow = (i: number, text = "w") =>
+      `5\t1\t1\t1\t1\t${i}\t${(i % 50) * 20}\t${Math.floor(i / 50) * 20}\t15\t12\t95\t${text}`;
+
+    // parseTsv bounds words, rows, total chars, and checks abort.
+    const manyRows = Array.from({ length: 12 }, (_, i) => tsvRow(i)).join("\n");
+    expect(() => parseTsv(manyRows, { maxWords: 5 })).toThrow(OcrBudgetError);
+    expect(() => parseTsv(manyRows, { maxRows: 5 })).toThrow(OcrBudgetError);
+    expect(() =>
+      parseTsv(
+        Array.from({ length: 5 }, (_, i) => tsvRow(i, "abcdefghij")).join("\n"),
+        { maxTotalChars: 25 },
+      ),
+    ).toThrow(OcrBudgetError);
+    expect(() =>
+      parseTsv(Array.from({ length: 300 }, (_, i) => tsvRow(i)).join("\n"), {
+        signal: AbortSignal.abort(new Error("aborted-parse")),
+      }),
+    ).toThrow("aborted-parse");
+
+    // mergeWords bounds distinct words, work steps, and handles oversized boxes.
+    const distinctWords = Array.from({ length: 20 }, (_, i) =>
+      word(`w${i}`, i * 100, 10, 20, 12, 90),
+    );
+    expect(() => mergeWords(distinctWords, { maxWords: 5 })).toThrow(
+      OcrBudgetError,
+    );
+    expect(() => mergeWords(distinctWords, { maxWorkSteps: 5 })).toThrow(
+      OcrBudgetError,
+    );
+    expect(() =>
+      mergeWords(distinctWords, {
+        signal: AbortSignal.abort(new Error("aborted-merge")),
+      }),
+    ).toThrow("aborted-merge");
+    // Oversized box falls back cleanly without breaking overlap deduplication.
+    const giant = word("Giant", 0, 0, 2000, 2000, 95);
+    const inside = word("Small", 10, 10, 20, 12, 50);
+    expect(mergeWords([giant, inside]).map((w) => w.text)).toEqual(["Giant"]);
+
+    // segmentsOf bounds words, segments, output chars, work steps, and tall boxes.
+    expect(() => segmentsOf(distinctWords, { maxWords: 5 })).toThrow(
+      OcrBudgetError,
+    );
+    expect(() => segmentsOf(distinctWords, { maxSegments: 5 })).toThrow(
+      OcrBudgetError,
+    );
+    expect(() => segmentsOf(distinctWords, { maxTotalChars: 10 })).toThrow(
+      OcrBudgetError,
+    );
+    expect(() => segmentsOf(distinctWords, { maxWorkSteps: 5 })).toThrow(
+      OcrBudgetError,
+    );
+    expect(() =>
+      segmentsOf(distinctWords, {
+        signal: AbortSignal.abort(new Error("aborted-seg")),
+      }),
+    ).toThrow("aborted-seg");
+    const tall = segmentsOf([
+      word("Tall", 10, 10, 20, 800),
+      word("Next", 40, 10, 20, 800),
+    ]);
+    expect(tall).toHaveLength(1);
+    expect(tall[0]!.text).toBe("Tall Next");
+
+    // matchText bounds matches and work steps in both exact and contains modes.
+    const repeatedSegments = segmentsOf(
+      Array.from({ length: 20 }, (_, i) => word("Save", 10, i * 40)),
+    );
+    expect(() =>
+      matchText(repeatedSegments, "Save", "exact", { maxMatches: 5 }),
+    ).toThrow(OcrBudgetError);
+    expect(() =>
+      matchText(repeatedSegments, "Save", "contains", { maxMatches: 5 }),
+    ).toThrow(OcrBudgetError);
+    expect(() =>
+      matchText(repeatedSegments, "Save", "contains", { maxWorkSteps: 5 }),
+    ).toThrow(OcrBudgetError);
+    expect(() =>
+      matchText(repeatedSegments, "Save", "exact", {
+        signal: AbortSignal.abort(new Error("aborted-match")),
+      }),
+    ).toThrow("aborted-match");
+
+    // Default MAX_OCR_WORDS cap is enforced.
+    expect(OCR_LIMITS.maxWords).toBe(MAX_OCR_WORDS);
   });
 });
 

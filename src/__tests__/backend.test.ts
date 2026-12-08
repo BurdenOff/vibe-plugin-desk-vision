@@ -20,14 +20,16 @@ import {
   sessionScale,
   VisionDesk,
 } from "../backend.js";
-import type { CaptureVerdict } from "../capture.js";
+import { type CaptureVerdict, MAX_PNG_BYTES } from "../capture.js";
 import { OcrError } from "../ocr.js";
 import { decodePng } from "../png.js";
+import { MAX_OCR_WORDS } from "../text.js";
 import {
   blank,
   CALC_WINDOW,
   CALCULATOR,
   CALCULATOR_77,
+  chunk,
   encode,
   FakeDesk,
   FakeOcr,
@@ -409,6 +411,88 @@ describe("text targets read by OCR", () => {
       ok: true,
       text: { lines: [] },
     });
+  });
+
+  test("fails closed when OCR word budget is exhausted during action resolution or readText", async () => {
+    const denseWords = Array.from({ length: MAX_OCR_WORDS + 1 }, (_, i) =>
+      word("x", 800 + (i % 40) * 8, 320 + Math.floor(i / 40) * 14, 6, 10),
+    );
+    const { desk, vision, act } = setup(denseWords);
+    const clickRes = await act({ type: "click", target: text("x") });
+    expect(clickRes.error).toMatchObject({
+      code: "DESK_UNAVAILABLE",
+      detail: { reason: "ocr_budget_exhausted" },
+    });
+    expect(desk.inputs).toEqual([]);
+
+    const readRes = await vision.readText(context());
+    expect(readRes.ok).toBe(false);
+    if (!readRes.ok) {
+      expect(readRes.result.error).toMatchObject({
+        code: "DESK_UNAVAILABLE",
+        detail: { reason: "ocr_budget_exhausted" },
+      });
+    }
+  });
+
+  test("fails closed on image click when matcher comparison budget is exhausted", async () => {
+    const desk = new FakeDesk();
+    const vision = new VisionDesk(desk, { maxImageComparisons: 500 });
+    const res = await vision.act({ type: "click", target: IMAGE }, context());
+    expect(res.error).toMatchObject({
+      code: "TARGET_NOT_FOUND",
+      detail: { reason: "too_many_lookalikes" },
+    });
+    expect(desk.inputs).toEqual([]);
+  });
+
+  test("refuses oversized compressed screenshots before capture check and oversized 16-bit RGBA headers before decode", async () => {
+    const desk = new FakeDesk("windows");
+    let checkCalled = false;
+    const vision = new VisionDesk(desk, {
+      captureCheck: async () => {
+        checkCalled = true;
+        return { verdict: "approved" };
+      },
+    });
+    desk.screen = new Uint8Array(MAX_PNG_BYTES + 1);
+    const tooLarge = await vision.act(
+      { type: "click", target: IMAGE },
+      context(),
+    );
+    expect(tooLarge.error).toMatchObject({
+      code: "DESK_UNAVAILABLE",
+      detail: { reason: "screenshot_too_large" },
+    });
+    expect(checkCalled).toBe(false);
+    expect(desk.inputs).toEqual([]);
+
+    // 16-bit RGBA 8000x8000 exceeds decoded byte budget before inflate/allocation.
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(8000, 0);
+    ihdr.writeUInt32BE(8000, 4);
+    ihdr[8] = 16;
+    ihdr[9] = 6;
+    ihdr[12] = 0;
+    desk.screen = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk("IHDR", ihdr),
+      chunk(
+        "IDAT",
+        Uint8Array.from([0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]),
+      ),
+      chunk("IEND", new Uint8Array(0)),
+    ]);
+    const overDecoded = await vision.act(
+      { type: "click", target: IMAGE },
+      context(),
+    );
+    expect(overDecoded.error).toMatchObject({
+      code: "DESK_UNAVAILABLE",
+      detail: { reason: "screenshot_unreadable" },
+    });
+    expect(overDecoded.error?.message).toContain("memory budget");
+    expect(desk.inputs).toEqual([]);
   });
 });
 

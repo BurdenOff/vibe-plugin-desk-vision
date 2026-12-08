@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { decodePng, PngError } from "../png.js";
+import { decodePng, estimateDecodedBytes, PngError } from "../png.js";
 import { CALCULATOR, chunk, LIMITS, png } from "./helpers.js";
 
 const decode = (file: Uint8Array) => decodePng(file, LIMITS);
@@ -101,5 +101,48 @@ describe("decodePng", () => {
       expect(() => decode(file)).toThrow(PngError);
       expect(() => decode(file)).toThrow(message);
     }
+  });
+
+  test("enforces compressed byte cap and decoded memory budget before allocation (including 16-bit RGBA)", () => {
+    const small = png({
+      width: 2,
+      height: 2,
+      rows: new Uint8Array((2 * 3 + 1) * 2),
+    });
+    expect(() =>
+      decodePng(small, { ...LIMITS, maxBytes: small.byteLength - 1 }),
+    ).toThrow("too large");
+
+    // Build a minimal 16-bit RGBA PNG header claiming 8000x8000 (64M pixels):
+    // within SCREEN_LIMITS pixel cap (68M), but 16-bit RGBA needs ~1.2 GiB across
+    // inflate, unfilter, and RGB output buffers. Header must be rejected before
+    // any decompression or pixel allocation.
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(8000, 0);
+    ihdr.writeUInt32BE(8000, 4);
+    ihdr[8] = 16; // 16-bit depth
+    ihdr[9] = 6; // RGBA
+    ihdr[12] = 0; // non-interlaced
+    const forged16BitRgba = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk("IHDR", ihdr),
+      chunk(
+        "IDAT",
+        Uint8Array.from([0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]),
+      ),
+      chunk("IEND", new Uint8Array(0)),
+    ]);
+
+    expect(estimateDecodedBytes(8000, 8000, 6, 16)).toBeGreaterThan(
+      1_200_000_000,
+    );
+    expect(() =>
+      decodePng(forged16BitRgba, {
+        maxWidth: 32_767,
+        maxHeight: 32_767,
+        maxPixels: 68_000_000,
+        maxDecodedBytes: 256 * 1024 * 1024,
+      }),
+    ).toThrow("memory budget");
   });
 });

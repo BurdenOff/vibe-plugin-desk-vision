@@ -39,6 +39,10 @@ export interface ImageSearch {
   /** The scale to try first (1 when the display scale did not change). */
   expectedScale?: number;
   signal: AbortSignal;
+  /** Optional tighter comparison budget (clamped to `MAX_COMPARISONS`). */
+  maxComparisons?: number;
+  /** Optional tighter candidate cap (clamped to `MAX_CANDIDATES`). */
+  maxCandidates?: number;
 }
 
 /** Scales tried around the expected one, nearest first. */
@@ -55,16 +59,18 @@ export const MIN_SIDE = 6;
 /** A screen area with less than this share of the picture's contrast is skipped. */
 const CONTRAST_SHARE = 0.4;
 /**
- * Pixel comparisons after which no further scale is started. An ordinary
- * desktop stays far below it at every scale; a screen full of noise or video
- * reaches it after a few. It counts work, not time, so the same screen always
- * gives the same answer, however busy the machine is.
+ * Pixel comparisons after which the search stops and marks the result crowded.
+ * An ordinary desktop stays far below it at every scale; a screen full of
+ * noise or video reaches it quickly. It counts work, not time, so the same
+ * screen always gives the same answer, however busy the machine is.
  */
-const MAX_COMPARISONS = 200_000_000;
+export const MAX_COMPARISONS = 200_000_000;
 /** Smallest side of a picture at another scale than the expected one. */
 const MIN_SCALED_SIDE = 10;
 /** Positions compared at full size, per scale. */
-const MAX_CANDIDATES = 150;
+export const MAX_CANDIDATES = 150;
+/** Multiplier for raw coarse local maxima retained before spatial deduplication. */
+const RAW_CANDIDATE_FACTOR = 16;
 /** How far below the threshold a position of the shrunk screen may score. */
 const COARSE_SLACK = 0.3;
 /** The same once the shrunk picture lines up with the shrunk screen. */
@@ -148,18 +154,53 @@ interface Position {
   score: number;
 }
 
+interface SearchBudget {
+  remaining: number;
+  exhausted: boolean;
+  charge(cost: number): boolean;
+}
+
+function createBudget(limit: number): SearchBudget {
+  return {
+    remaining: Math.max(0, limit),
+    exhausted: limit <= 0,
+    charge(cost: number): boolean {
+      if (this.exhausted) return false;
+      this.remaining -= cost;
+      if (this.remaining < 0) {
+        this.remaining = 0;
+        this.exhausted = true;
+        return false;
+      }
+      return true;
+    },
+  };
+}
+
+function compactPositions(positions: Position[], limit: number): void {
+  positions.sort((a, b) => b.score - a.score);
+  if (positions.length > limit) {
+    positions.length = limit;
+  }
+}
+
 /** A shrunk screen, with running totals that give the sum over any rectangle in four reads. */
 interface Shrunk extends Gray {
   sums: Float64Array;
   squares: Float64Array;
 }
 
-async function withTotals(image: Gray, pacer: Pacer): Promise<Shrunk> {
+async function withTotals(
+  image: Gray,
+  pacer: Pacer,
+  signal: AbortSignal,
+): Promise<Shrunk> {
   const { width, height, data } = image;
   const stride = width + 1;
   const sums = new Float64Array(stride * (height + 1));
   const squares = new Float64Array(stride * (height + 1));
   for (let y = 0; y < height; y++) {
+    signal.throwIfAborted();
     let sum = 0;
     let square = 0;
     for (let x = 0; x < width; x++) {
@@ -181,12 +222,15 @@ async function coarse(
   pattern: Pattern,
   lowest: number,
   pacer: Pacer,
-): Promise<{ positions: Position[]; comparisons: number }> {
+  signal: AbortSignal,
+  budget: SearchBudget,
+  maxRawCandidates: number,
+): Promise<{ positions: Position[]; truncated: boolean }> {
   const { width: w, height: h, data } = screen;
   const { width: tw, height: th } = pattern;
   const columns = w - tw + 1;
   const rows = h - th + 1;
-  if (columns < 1 || rows < 1) return { positions: [], comparisons: 0 };
+  if (columns < 1 || rows < 1) return { positions: [], truncated: false };
 
   const { sums, squares } = screen;
   const stride = w + 1;
@@ -206,17 +250,18 @@ async function coarse(
   );
   const count = picked.length;
   const { values, norm } = sample;
-  let compared = 0;
   // A flat sample has no likeness score anywhere (0 / 0).
-  if (norm < 1e-3) return { positions: [], comparisons: 0 };
+  if (norm < 1e-3) return { positions: [], truncated: false };
 
   const deviation = pattern.norm / Math.sqrt(area);
   const low = (deviation * CONTRAST_SHARE) ** 2;
   const scores = new Float32Array(columns * rows);
   for (let y = 0; y < rows; y++) {
+    signal.throwIfAborted();
     const top = y * stride;
     const bottom = (y + th) * stride;
     for (let x = 0; x < columns; x++) {
+      if ((x & 0xff) === 0) signal.throwIfAborted();
       const sum =
         sums[bottom + x + tw]! -
         sums[bottom + x]! -
@@ -229,16 +274,21 @@ async function coarse(
         squares[top + x]!;
       const variance = square / area - (sum / area) ** 2;
       if (variance < low) continue;
+      if (!budget.charge(count)) {
+        return { positions: [], truncated: true };
+      }
       const origin = y * w + x;
       let cross = 0;
       for (let i = 0; i < count; i++) {
         cross += data[origin + offsets[i]!]! * values[i]!;
       }
       let score = cross / (Math.sqrt(variance * count) * norm);
-      compared++;
       // The spread is that of every pixel, so a score from a sample is only an
       // estimate, and one beside the right place can come out higher.
       if (step > 1 && score >= lowest - SAMPLE_SLACK) {
+        if (!budget.charge(area)) {
+          return { positions: [], truncated: true };
+        }
         score = scoreAt(screen, pattern, x, y);
       }
       scores[y * columns + x] = score;
@@ -247,12 +297,18 @@ async function coarse(
   }
 
   const found: Position[] = [];
+  let truncated = false;
+  const compactAt = maxRawCandidates * 2;
   for (let y = 0; y < rows; y++) {
+    signal.throwIfAborted();
     for (let x = 0; x < columns; x++) {
       const at = y * columns + x;
       const score = scores[at]!;
       // Also skips a score that is not a number.
       if (!(score >= lowest)) continue;
+      if (!budget.charge(1)) {
+        return { positions: found, truncated: true };
+      }
       let best = true;
       for (let dy = -1; dy <= 1 && best; dy++) {
         for (let dx = -1; dx <= 1; dx++) {
@@ -270,12 +326,23 @@ async function coarse(
           }
         }
       }
-      if (best) found.push({ x, y, score });
+      if (best) {
+        found.push({ x, y, score });
+        if (found.length >= compactAt) {
+          compactPositions(found, maxRawCandidates);
+          truncated = true;
+        }
+      }
     }
+    if (pacer.due) await pacer.tick();
+  }
+  if (found.length > maxRawCandidates) {
+    compactPositions(found, maxRawCandidates);
+    truncated = true;
   }
   return {
     positions: found,
-    comparisons: compared * count,
+    truncated,
   };
 }
 
@@ -409,22 +476,34 @@ export async function findImage(
   search: ImageSearch,
 ): Promise<ImageSearchResult> {
   const { region, threshold, signal } = search;
+  signal.throwIfAborted();
   const pacer = new Pacer(signal);
   const area = crop(screen, region);
   const full = toGray(area);
   const shrunk: Shrunk[] = [];
   const expected = search.expectedScale ?? 1;
-  let comparisons = 0;
-  // More places looked like the picture than are compared at full size, so a
-  // real match may have been left out: the matches are not the whole list.
-  let crowded = false;
+  const maxComparisons =
+    search.maxComparisons !== undefined
+      ? Math.min(search.maxComparisons, MAX_COMPARISONS)
+      : MAX_COMPARISONS;
+  const maxCandidates =
+    search.maxCandidates !== undefined
+      ? Math.max(1, Math.min(search.maxCandidates, MAX_CANDIDATES))
+      : MAX_CANDIDATES;
+  const maxRawCandidates = maxCandidates * RAW_CANDIDATE_FACTOR;
+  const budget = createBudget(maxComparisons);
+  // More places looked like the picture than are compared at full size, or the
+  // comparison budget was exhausted mid-search, so a real match may have been
+  // left out: the matches are not the whole list.
+  let crowded = budget.exhausted;
 
   /** The screen halved `levels` times. */
   const screenAt = async (levels: number): Promise<Shrunk> => {
     let image = full;
     for (let level = 0; level <= levels; level++) {
+      signal.throwIfAborted();
       if (level > 0) image = halve(image);
-      shrunk[level] ??= await withTotals(image, pacer);
+      shrunk[level] ??= await withTotals(image, pacer, signal);
       image = shrunk[level]!;
     }
     return shrunk[levels]!;
@@ -440,17 +519,27 @@ export async function findImage(
     const follow = async (
       from: readonly Position[],
       reach: number,
-      scoreOf: (x: number, y: number) => number,
+      scoreOf: (x: number, y: number) => number | null,
       lowest: number,
     ): Promise<Position[]> => {
       const kept = new Map<number, Position>();
       for (const { x, y } of from) {
+        signal.throwIfAborted();
+        if (budget.exhausted) {
+          crowded = true;
+          break;
+        }
         let best: Position | null = null;
         const right = Math.min(area.width - width, x + reach);
         const bottom = Math.min(area.height - height, y + reach);
         for (let ty = Math.max(0, y - reach); ty <= bottom; ty++) {
+          signal.throwIfAborted();
           for (let tx = Math.max(0, x - reach); tx <= right; tx++) {
             const score = scoreOf(tx, ty);
+            if (score === null) {
+              crowded = true;
+              return [...kept.values()];
+            }
             if (!best || score > best.score) best = { x: tx, y: ty, score };
           }
         }
@@ -466,28 +555,55 @@ export async function findImage(
     const factor = 1 << levels;
     const small = await screenAt(levels);
     const positions: Position[] = [];
+    const compactAt = maxRawCandidates * 2;
     for (const { left, top, pattern: part } of parts) {
+      signal.throwIfAborted();
+      if (budget.exhausted) {
+        crowded = true;
+        break;
+      }
       const found = await coarse(
         small,
         part,
         Math.max(0.2, threshold - COARSE_SLACK),
         pacer,
+        signal,
+        budget,
+        maxRawCandidates,
       );
-      comparisons += found.comparisons;
+      if (found.truncated) crowded = true;
       for (const { x, y, score } of found.positions) {
         positions.push({ x: x * factor - left, y: y * factor - top, score });
+        if (positions.length >= compactAt) {
+          compactPositions(positions, maxRawCandidates);
+          crowded = true;
+        }
+      }
+      if (budget.exhausted) {
+        crowded = true;
+        break;
       }
     }
+    if (budget.exhausted) {
+      crowded = true;
+      return [];
+    }
+    signal.throwIfAborted();
     positions.sort((a, b) => b.score - a.score);
     let candidates: Position[] = [];
-    for (const position of positions) {
+    for (let i = 0; i < positions.length; i++) {
+      if ((i & 0x3f) === 0) {
+        signal.throwIfAborted();
+        if (pacer.due) await pacer.tick();
+      }
+      const position = positions[i]!;
       const near = candidates.some(
         ({ x, y }) =>
           Math.abs(x - position.x) < factor &&
           Math.abs(y - position.y) < factor,
       );
       if (near) continue;
-      if (candidates.length >= MAX_CANDIDATES) {
+      if (candidates.length >= maxCandidates) {
         crowded = true;
         break;
       }
@@ -497,9 +613,9 @@ export async function findImage(
     // A neighbouring starting point can score best, so a candidate may be
     // several pixels off. Still on the shrunk screen, try every pixel around
     // it, each with the picture shrunk from the starting point that lines up.
-    if (levels > 0) {
+    if (levels > 0 && candidates.length > 0 && !budget.exhausted) {
       const aligned = new Map<number, Pattern>();
-      const alignedScore = (x: number, y: number): number => {
+      const alignedScore = (x: number, y: number): number | null => {
         const left = (factor - (x % factor)) % factor;
         const top = (factor - (y % factor)) % factor;
         const key = top * factor + left;
@@ -508,6 +624,7 @@ export async function findImage(
           part = patternOf(shrinkFrom(gray, left, top, levels));
           aligned.set(key, part);
         }
+        if (!budget.charge(part.values.length)) return null;
         return scoreAt(small, part, (x + left) / factor, (y + top) / factor);
       };
       candidates = await follow(
@@ -517,25 +634,47 @@ export async function findImage(
         threshold - ALIGNED_SLACK,
       );
     }
+    if (budget.exhausted) {
+      crowded = true;
+      return [];
+    }
     const pattern = patternOf(gray);
     candidates = await follow(
       candidates,
       FULL_REACH,
-      (x, y) => scoreAt(full, pattern, x, y),
+      (x, y) => {
+        if (!budget.charge(pattern.values.length)) return null;
+        return scoreAt(full, pattern, x, y);
+      },
       threshold - COARSE_SLACK,
     );
+    if (budget.exhausted) {
+      crowded = true;
+      return [];
+    }
 
     const matches: ImageMatch[] = [];
+    const rgbCost = width * height * 3;
     for (const { x, y } of candidates) {
+      signal.throwIfAborted();
+      if (!budget.charge(rgbCost)) {
+        crowded = true;
+        break;
+      }
       const bounds = { x, y, w: width, h: height };
       const score = correlation(crop(area, bounds).rgb, scaled.rgb);
       if (score >= threshold) matches.push({ bounds, score, scale });
+      if (pacer.due) await pacer.tick();
     }
     return distinct(matches);
   };
 
   for (const step of SCALE_STEPS) {
-    if (step !== 1 && comparisons > MAX_COMPARISONS) break;
+    signal.throwIfAborted();
+    if (budget.exhausted) {
+      crowded = true;
+      break;
+    }
     const scale = expected * step;
     const width = Math.round(picture.width * scale);
     const height = Math.round(picture.height * scale);
@@ -547,7 +686,13 @@ export async function findImage(
       continue;
     }
     const kept = await searchSize(resize(picture, width, height), scale);
-    if (kept.length === 0) continue;
+    if (budget.exhausted) {
+      crowded = true;
+    }
+    if (kept.length === 0) {
+      if (budget.exhausted) break;
+      continue;
+    }
     kept.sort((a, b) => a.bounds.y - b.bounds.y || a.bounds.x - b.bounds.x);
     return {
       matches: kept.slice(0, search.max).map((match) => ({

@@ -51,7 +51,7 @@ import { contrast, correlation, findImage, MIN_CONTRAST } from "./match.js";
 import { MIN_SIDE } from "./match.js";
 import { OcrError, type OcrEngine } from "./ocr.js";
 import { decodePng, PngError, type Raster } from "./png.js";
-import { cleanLines, matchText, segmentsOf } from "./text.js";
+import { cleanLines, matchText, OcrBudgetError, segmentsOf } from "./text.js";
 
 /** The prefix of refs this desk hands out. The provider's own refs never start with it. */
 export const VISION_REF_PREFIX = "vis:";
@@ -96,11 +96,16 @@ interface ProviderExtras {
   ): Promise<ReadonlyArray<{ sessionKey?: string; scale: number }>>;
 }
 
+/** Maximum decoded working-memory bytes permitted for a workflow image template. */
+const MAX_TEMPLATE_DECODED_BYTES = 4 * 1024 * 1024;
+
 export interface VisionDeskOptions {
   /** Absent: text is not read from pixels. */
   ocr?: OcrEngine;
   /** Largest area searched at once, in image pixels (default and upper bound `MAX_SEARCH_PIXELS`). */
   maxSearchPixels?: number;
+  /** Optional tighter comparison budget for image searches (clamped to `MAX_COMPARISONS`). */
+  maxImageComparisons?: number;
   /** Required for every desk but X11 (`capture.ts`). */
   captureCheck?: CaptureCheck;
 }
@@ -247,6 +252,11 @@ export class VisionDesk implements DeskBackend {
         return await this.actOnVision(action, target, context);
       } catch (err) {
         if (context.signal.aborted) return cancelled().result;
+        if (err instanceof OcrBudgetError) {
+          return fail("DESK_UNAVAILABLE", err.message, {
+            reason: "ocr_budget_exhausted",
+          }).result;
+        }
         if (err instanceof OcrError) {
           return fail("DESK_UNAVAILABLE", err.message, { reason: "ocr_failed" })
             .result;
@@ -278,6 +288,7 @@ export class VisionDesk implements DeskBackend {
             await ocr.read(view.frame.image, view.area, context.signal, {
               pixelRatio: view.frame.pixelRatio,
             }),
+            { signal: context.signal },
           ).map(({ text, bounds }) => ({
             text,
             bounds: toScreen(view.frame, bounds),
@@ -286,6 +297,11 @@ export class VisionDesk implements DeskBackend {
       return { ok: true, text: { provenance: "UNTRUSTED", lines } };
     } catch (err) {
       if (context.signal.aborted) return cancelled();
+      if (err instanceof OcrBudgetError) {
+        return fail("DESK_UNAVAILABLE", err.message, {
+          reason: "ocr_budget_exhausted",
+        });
+      }
       if (err instanceof OcrError) {
         return fail("DESK_UNAVAILABLE", err.message, { reason: "ocr_failed" });
       }
@@ -608,6 +624,9 @@ export class VisionDesk implements DeskBackend {
         max: DESK_V3_LIMITS.findMax + 1,
         expectedScale: await this.expectedScale(target, context),
         signal: context.signal,
+        ...(this.options.maxImageComparisons !== undefined
+          ? { maxComparisons: this.options.maxImageComparisons }
+          : {}),
       });
       crowded = image.crowded;
       places.push(...image.matches.map(({ bounds }) => ({ bounds })));
@@ -616,9 +635,10 @@ export class VisionDesk implements DeskBackend {
         pixelRatio: frame.pixelRatio,
       });
       const matches = matchText(
-        segmentsOf(words),
+        segmentsOf(words, { signal: context.signal }),
         target.text,
         target.match ?? "exact",
+        { signal: context.signal },
       );
       const { occurrence } = target;
       places.push(
@@ -758,6 +778,8 @@ function readPicture(
       maxWidth: imagePixels,
       maxHeight: imagePixels,
       maxPixels: imagePixels * imagePixels,
+      maxBytes: imagePngBytes,
+      maxDecodedBytes: MAX_TEMPLATE_DECODED_BYTES,
     });
   } catch (err) {
     return invalid(

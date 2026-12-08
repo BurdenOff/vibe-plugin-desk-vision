@@ -203,6 +203,49 @@ describe("findImage", () => {
       }),
     ).rejects.toThrow("stopped");
   });
+
+  test("stops mid-scale when comparison budget is exhausted and marks result crowded", async () => {
+    const result = await findImage(screen, part(KEY_7), {
+      region: { x: 0, y: 0, w: screen.width, h: screen.height },
+      threshold: 0.9,
+      max: 10,
+      signal,
+      maxComparisons: 500,
+    });
+    expect(result.crowded).toBe(true);
+    expect(result.truncated).toBe(true);
+  });
+
+  test("caps candidate storage and marks result crowded when candidate cap is exceeded", async () => {
+    const icon = part(KEY_7);
+    const on = blank(6 * 70, 2 * 50);
+    for (let row = 0; row < 2; row++) {
+      for (let col = 0; col < 6; col++) {
+        paste(on, icon, col * 70, row * 50);
+      }
+    }
+    const result = await findImage(on, icon, {
+      region: { x: 0, y: 0, w: on.width, h: on.height },
+      threshold: 0.9,
+      max: 20,
+      signal,
+      maxCandidates: 3,
+    });
+    expect(result.crowded).toBe(true);
+    expect(result.truncated).toBe(true);
+    expect(result.matches.length).toBeLessThanOrEqual(3);
+  });
+
+  test("rejects immediately when signal is already aborted", async () => {
+    await expect(
+      findImage(screen, part(KEY_7), {
+        region: { x: 0, y: 0, w: screen.width, h: screen.height },
+        threshold: 0.9,
+        max: 5,
+        signal: AbortSignal.abort(new Error("pre-aborted")),
+      }),
+    ).rejects.toThrow("pre-aborted");
+  });
 });
 
 describe("pixel helpers", () => {
