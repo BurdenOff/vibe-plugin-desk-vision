@@ -16,6 +16,18 @@
  * The expected scale is tried first, then the usual display scales. The first
  * scale with a match wins, so a match at the right size is never mixed with
  * one at another size.
+ *
+ * A caller that will act on the one match it finds asks the search to prove
+ * that match unique (`proveUnique`). The search then goes on through every
+ * other scale, and a match at another scale that is not in the same place
+ * counts as a second match. A look-alike drawn at a size tried earlier can then
+ * no longer hide the real target and pass the one-match check. A scale left
+ * out because the comparison budget ran out marks the result crowded, so such
+ * a caller refuses to act rather than trust an unproven match.
+ *
+ * Preparing the picture (resizing it and building its shrunk copies) is
+ * charged to the same comparison budget as the comparisons, so a very large
+ * picture cannot hold the event loop with work the budget does not see.
  */
 import type { DeskBounds } from "@vibecontrols/plugin-sdk/desk";
 
@@ -43,6 +55,13 @@ export interface ImageSearch {
   maxComparisons?: number;
   /** Optional tighter candidate cap (clamped to `MAX_CANDIDATES`). */
   maxCandidates?: number;
+  /**
+   * Search every scale, and return the matches of later scales that are not
+   * in the same place as an earlier match, so a caller that needs exactly one
+   * match sees every candidate. Off for a plain find, which keeps the first
+   * scale with a match.
+   */
+  proveUnique?: boolean;
 }
 
 /** Scales tried around the expected one, nearest first. */
@@ -353,6 +372,17 @@ function overlaps(a: DeskBounds, b: DeskBounds): boolean {
   );
 }
 
+/**
+ * True when two matches, possibly found at different scales, mark the same
+ * place: their centres are less than half the larger size apart on each axis.
+ */
+function samePlace(a: DeskBounds, b: DeskBounds): boolean {
+  return (
+    Math.abs(a.x + a.w / 2 - (b.x + b.w / 2)) < Math.max(a.w, b.w) / 2 &&
+    Math.abs(a.y + a.h / 2 - (b.y + b.h / 2)) < Math.max(a.h, b.h) / 2
+  );
+}
+
 /** The best of every group of overlapping matches. */
 function distinct(matches: ImageMatch[]): ImageMatch[] {
   const kept: ImageMatch[] = [];
@@ -408,10 +438,13 @@ function flat(pattern: Pattern): boolean {
 function phaseParts(
   gray: Gray,
   most: number,
+  budget: SearchBudget,
 ): {
   levels: number;
   parts: Array<{ left: number; top: number; pattern: Pattern }>;
-} {
+} | null {
+  // Each shrunk part starts as a copy of most of the picture.
+  const copyCost = gray.width * gray.height;
   for (let levels = most; ; levels--) {
     const factor = 1 << levels;
     // Two starting points a side for a factor of 2 or 4, four for 8 or 16.
@@ -424,6 +457,7 @@ function phaseParts(
         for (let px = 0; px < phases; px++) {
           const left = cut + (px * factor) / phases;
           const top = cut + (py * factor) / phases;
+          if (!budget.charge(copyCost)) return null;
           const pattern = patternOf(shrinkFrom(gray, left, top, levels, cut));
           parts.push({ left, top, pattern });
         }
@@ -541,6 +575,8 @@ export async function findImage(
               return [...kept.values()];
             }
             if (!best || score > best.score) best = { x: tx, y: ty, score };
+            // Building an aligned copy of a large picture takes a while.
+            if (pacer.due) await pacer.tick();
           }
         }
         if (best && best.score >= lowest) {
@@ -550,8 +586,17 @@ export async function findImage(
       }
       return [...kept.values()];
     };
+    if (!budget.charge(width * height)) {
+      crowded = true;
+      return [];
+    }
     const gray = toGray(scaled);
-    const { levels, parts } = phaseParts(gray, levelsFor(width, height));
+    const prepared = phaseParts(gray, levelsFor(width, height), budget);
+    if (!prepared) {
+      crowded = true;
+      return [];
+    }
+    const { levels, parts } = prepared;
     const factor = 1 << levels;
     const small = await screenAt(levels);
     const positions: Position[] = [];
@@ -621,6 +666,8 @@ export async function findImage(
         const key = top * factor + left;
         let part = aligned.get(key);
         if (!part) {
+          // The copy is made from the whole picture before it is shrunk.
+          if (!budget.charge(gray.data.length)) return null;
           part = patternOf(shrinkFrom(gray, left, top, levels));
           aligned.set(key, part);
         }
@@ -669,6 +716,10 @@ export async function findImage(
     return distinct(matches);
   };
 
+  /** The matches of the first scale that had any. */
+  let first: ImageMatch[] | null = null;
+  /** Matches at later scales in another place (only with `proveUnique`). */
+  const elsewhere: ImageMatch[] = [];
   for (const step of SCALE_STEPS) {
     signal.throwIfAborted();
     if (budget.exhausted) {
@@ -685,27 +736,43 @@ export async function findImage(
     ) {
       continue;
     }
+    // Resizing reads and writes every pixel of the scaled picture.
+    if (!budget.charge(width * height)) {
+      crowded = true;
+      break;
+    }
     const kept = await searchSize(resize(picture, width, height), scale);
     if (budget.exhausted) {
       crowded = true;
     }
-    if (kept.length === 0) {
-      if (budget.exhausted) break;
-      continue;
+    if (kept.length > 0) {
+      if (!first) {
+        first = kept;
+        if (!search.proveUnique) break;
+      } else {
+        for (const match of kept) {
+          const seen = [...first, ...elsewhere].some((other) =>
+            samePlace(other.bounds, match.bounds),
+          );
+          if (!seen) elsewhere.push(match);
+        }
+      }
     }
-    kept.sort((a, b) => a.bounds.y - b.bounds.y || a.bounds.x - b.bounds.x);
-    return {
-      matches: kept.slice(0, search.max).map((match) => ({
-        ...match,
-        bounds: {
-          ...match.bounds,
-          x: match.bounds.x + region.x,
-          y: match.bounds.y + region.y,
-        },
-      })),
-      truncated: kept.length > search.max || crowded,
-      crowded,
-    };
+    if (budget.exhausted) break;
   }
-  return { matches: [], truncated: crowded, crowded };
+  if (!first) return { matches: [], truncated: crowded, crowded };
+  const all = [...first, ...elsewhere];
+  all.sort((a, b) => a.bounds.y - b.bounds.y || a.bounds.x - b.bounds.x);
+  return {
+    matches: all.slice(0, search.max).map((match) => ({
+      ...match,
+      bounds: {
+        ...match.bounds,
+        x: match.bounds.x + region.x,
+        y: match.bounds.y + region.y,
+      },
+    })),
+    truncated: all.length > search.max || crowded,
+    crowded,
+  };
 }

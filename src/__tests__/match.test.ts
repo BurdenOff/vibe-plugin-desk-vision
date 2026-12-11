@@ -26,6 +26,8 @@ const find = (
     region?: DeskBounds;
     expectedScale?: number;
     max?: number;
+    proveUnique?: boolean;
+    maxComparisons?: number;
   } = {},
 ) =>
   findImage(on, picture, {
@@ -234,6 +236,92 @@ describe("findImage", () => {
     expect(result.crowded).toBe(true);
     expect(result.truncated).toBe(true);
     expect(result.matches.length).toBeLessThanOrEqual(3);
+  });
+
+  test("a look-alike at a scale tried earlier cannot hide the real target when uniqueness is proven", async () => {
+    // BOFF-20446: the real target is shown at 1.25 times its recorded size and
+    // a copy of the recorded picture is drawn at 1 (the first scale tried).
+    const picture = part({ x: 790, y: 555, w: 130, h: 100 });
+    const on = blank(520, 420);
+    paste(on, picture, 12, 15);
+    const real = resize(picture, 163, 125);
+    paste(on, real, 300, 260);
+    // A plain find still returns the first scale with a match only.
+    const plain = await find(on, picture);
+    expect(plain.matches.map((m) => m.bounds)).toEqual([
+      { x: 12, y: 15, w: 130, h: 100 },
+    ]);
+    expect(plain.crowded).toBe(false);
+    // Proving uniqueness searches every scale and sees both places.
+    const proven = await find(on, picture, { proveUnique: true });
+    expect(proven.crowded).toBe(false);
+    expect(proven.matches.map((m) => m.bounds)).toEqual([
+      { x: 12, y: 15, w: 130, h: 100 },
+      { x: 300, y: 260, w: 163, h: 125 },
+    ]);
+    expect(proven.matches.map((m) => m.scale)).toEqual([1, 1.25]);
+  });
+
+  test("proving uniqueness does not count one place twice across scales", async () => {
+    for (const [name, bounds] of Object.entries(PARTS)) {
+      const { matches, crowded } = await find(screen, part(bounds), {
+        proveUnique: true,
+      });
+      expect({ name, bounds: matches.map((m) => m.bounds) }).toEqual({
+        name,
+        bounds: [bounds],
+      });
+      expect(crowded).toBe(false);
+    }
+    // Every scale of six pictures on a full screen: slower than one find.
+  }, 60_000);
+
+  test("a scale left out for budget leaves a proven search crowded", async () => {
+    const icon = part(KEY_7);
+    const on = blank(300, 200);
+    paste(on, icon, 40, 30);
+    const at = (maxComparisons: number, proveUnique: boolean) =>
+      find(on, icon, { maxComparisons, proveUnique });
+    // The smallest budget with which a plain find is complete.
+    let low = 1;
+    let high = 50_000_000;
+    expect((await at(high, false)).crowded).toBe(false);
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if ((await at(middle, false)).crowded) low = middle + 1;
+      else high = middle;
+    }
+    const plain = await at(high, false);
+    expect(plain.matches.map((m) => m.bounds)).toEqual([
+      { x: 40, y: 30, w: 63, h: 44 },
+    ]);
+    expect(plain.crowded).toBe(false);
+    // The same budget cannot cover the other scales, so the one match is not
+    // proven unique, and a caller that acts on it refuses.
+    const proven = await at(high, true);
+    expect(proven.crowded).toBe(true);
+    expect(proven.truncated).toBe(true);
+    // With the full budget the proof completes.
+    const full = await find(on, icon, { proveUnique: true });
+    expect(full.crowded).toBe(false);
+    expect(full.matches).toHaveLength(1);
+  });
+
+  test("preparing the picture is charged to the comparison budget", async () => {
+    // The screen is the picture itself, so there is a single position and the
+    // comparisons cost about four times the picture's area. Building the
+    // shrunk copies of the picture costs many times more than that.
+    const picture = resize(part({ x: 790, y: 555, w: 250, h: 250 }), 400, 200);
+    const area = 400 * 200;
+    const on = blank(400, 200);
+    paste(on, picture, 0, 0);
+    const full = await find(on, picture);
+    expect(full.matches.map((m) => m.bounds)).toEqual([
+      { x: 0, y: 0, w: 400, h: 200 },
+    ]);
+    const tight = await find(on, picture, { maxComparisons: 8 * area });
+    expect(tight.crowded).toBe(true);
+    expect(tight.matches).toEqual([]);
   });
 
   test("rejects immediately when signal is already aborted", async () => {
