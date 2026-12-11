@@ -54,13 +54,13 @@ Set by the person who owns the machine (`vibe config --set <key>=<value>`):
 
 Actions with other targets pass through to the provider unchanged.
 
-- **One match or nothing.** Zero or several matches is `TARGET_NOT_FOUND` with `detail.matches`, and nothing is clicked. Several matches also list up to five `detail.candidates`. When more than 150 places on the screen look like a picture, the search cannot rule out a match it did not compare: an action is refused with `too_many_lookalikes` and a `find` says `truncated: true`.
+- **One match or nothing.** Zero or several matches is `TARGET_NOT_FOUND` with `detail.matches`, and nothing is clicked. Several matches also list up to five `detail.candidates`. When more than 150 places on the screen look like a picture, the search cannot rule out a match it did not compare: an action is refused with `too_many_lookalikes` and a `find` says `truncated: true`. An action also checks every scale, not only the first one with a match: a look-alike at another size in another place counts as a second match, and when the comparison budget runs out before every scale was searched the action is refused with `too_many_lookalikes`.
 - **`find` keeps at most `max` matches,** a whole number from 1 to 50 (default 10).
 - **Where it looks.** In the target's `region`, else in the focused window.
 - **Checked again before acting.** The place is captured again right before the action. If it changed, the action is refused.
 - **Refs** live until the next `find` or `snapshot`. Several matches for a `click`, `type`, `scroll` or `get` also replace them (with the refs in `detail.candidates`); a single match leaves them as they are.
 - **Search area.** At most 4096 by 2160 image pixels are searched at once; a larger window needs a `region`. Without a `region` and without a focused window, the target is refused with `no_search_area`.
-- **Images.** The default threshold is 0.9. The expected scale is tried first (from `recordedScale` and the display scale now), then 0.5 to 2 times that. Colours count. A search of a 1920 by 1080 screenshot takes 100 to 300 ms; a screen full of noise or video can take 2 seconds.
+- **Images.** The default threshold is 0.9. The expected scale is tried first (from `recordedScale` and the display scale now), then 0.5 to 2 times that. Colours count. A `find` of a 1920 by 1080 screenshot takes 100 to 300 ms, and an action, which searches every scale, about three times as long; a screen full of noise or video can take 2 seconds. Preparing the picture at each scale counts against the same comparison budget as the search, so a very large picture is refused as `too_many_lookalikes` instead of holding the agent.
 - **OCR.** `exact` matches a whole label with its letter case; `contains` matches a part in any case. A window takes about 1 second to read. In a field with the keyboard focus the text cursor can be read as `|`, so use `contains` there. Very small or disabled (gray) text can be missed.
 
 | `detail.reason`                                                         | Meaning                                                                                     |

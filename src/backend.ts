@@ -461,6 +461,7 @@ export class VisionDesk implements DeskBackend {
     // stay valid; those of an ambiguous target replace them (section 5.1).
     const search = await this.search(target, MAX_CANDIDATES, context, {
       keepRefs: "ambiguous",
+      proveUnique: true,
     });
     if (!search.ok) return search;
     const [only] = search.found;
@@ -564,7 +565,11 @@ export class VisionDesk implements DeskBackend {
     target: DeskTarget,
     max: number,
     context: ActContext,
-    options: { keepRefs: "always" | "ambiguous" } = { keepRefs: "always" },
+    options: {
+      keepRefs: "always" | "ambiguous";
+      /** Search every scale for a second match (`ImageSearch.proveUnique`). */
+      proveUnique?: boolean;
+    } = { keepRefs: "always" },
   ): Promise<
     | {
         ok: true;
@@ -624,6 +629,9 @@ export class VisionDesk implements DeskBackend {
         max: DESK_V3_LIMITS.findMax + 1,
         expectedScale: await this.expectedScale(target, context),
         signal: context.signal,
+        // A target resolved for an action must be the only match at any
+        // scale, so a look-alike at another size cannot stand in for it.
+        proveUnique: options.proveUnique === true,
         ...(this.options.maxImageComparisons !== undefined
           ? { maxComparisons: this.options.maxImageComparisons }
           : {}),

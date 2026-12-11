@@ -22,6 +22,7 @@ import {
 } from "../backend.js";
 import { type CaptureVerdict, MAX_PNG_BYTES } from "../capture.js";
 import { OcrError } from "../ocr.js";
+import { resize } from "../image.js";
 import { decodePng } from "../png.js";
 import { MAX_OCR_WORDS } from "../text.js";
 import {
@@ -108,6 +109,29 @@ describe("image targets", () => {
     });
     expect(desk.inputs).toEqual([{ type: "click", target: MIDDLE }]);
   });
+
+  test("a look-alike at another scale stops the click: the one match must hold at every scale", async () => {
+    // BOFF-20446: the real 7 key is shown 1.25 times larger than recorded and a
+    // copy at the recorded size is drawn elsewhere. A find still reports the
+    // first scale with a match, but an action needs the match proven unique.
+    const { desk, act } = setup();
+    const screen = blank(1920, 1080);
+    const key = part(KEY_7);
+    paste(screen, key, 200, 200);
+    paste(screen, resize(key, 79, 55), 900, 600);
+    desk.screen = encode(screen);
+    const target = { ...IMAGE, region: { x: 0, y: 0, w: 1920, h: 1080 } };
+    const found = await act({ type: "find", target });
+    expect(found.matches?.map((m) => m.bounds)).toEqual([
+      { x: 200, y: 200, w: 63, h: 44 },
+    ]);
+    const refused = await act({ type: "click", target });
+    expect(refused.error).toMatchObject({
+      code: "TARGET_NOT_FOUND",
+      detail: { matches: 2 },
+    });
+    expect(desk.inputs).toEqual([]);
+  }, 30_000);
 
   test("no match: nothing is clicked", async () => {
     const { desk, act } = setup();
