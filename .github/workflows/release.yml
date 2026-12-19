@@ -1,4 +1,4 @@
-# vendored from algoshred/ci-workflows@8c122aab48d563baea1e6be0e42c71ddfa26a614 # v2026.1202.1
+# vendored from BurdenOff/ci-workflows@8c122aab48d563baea1e6be0e42c71ddfa26a614 # v2026.1202.1
 # source: templates/plugin/release.yml, adapted for npm trusted publishing
 # (BOFF-17508) and for the preview -> latest release order of the RPA plan
 # (section 1 item 5, package P6-07, BOFF-18810).
@@ -34,12 +34,12 @@
 #   passes the org secret NPM_TOKEN to the hosted publish job only, as
 #   vibe-plugin-desk-x11 did for its first publish. Then a maintainer with an
 #   npm session on the @vibecontrols scope registers the trusted publisher:
-#     npm trust github @vibecontrols/vibe-plugin-desk-vision --file release.yml --repo Algoshred/vibe-plugin-desk-vision --allow-publish --yes
+#     npm trust github @vibecontrols/vibe-plugin-desk-vision --file release.yml --repo BurdenOff/vibe-plugin-desk-vision --allow-publish --yes
 #   and deletes NPM_AUTH_MODE (back to oidc) within two days, so a publish
 #   from this file keeps the registration from expiring.
 # Renaming this file breaks publishing until the registration is changed.
 # package.json "repository" must stay at
-# git+https://github.com/Algoshred/vibe-plugin-desk-vision.git.
+# git+https://github.com/BurdenOff/vibe-plugin-desk-vision.git.
 name: Release
 
 on:
