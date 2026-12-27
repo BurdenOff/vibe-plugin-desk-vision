@@ -82,7 +82,8 @@ jobs:
       contents: read
       id-token: write
     with:
-      runs-on: ${{ vars.LINUX_TRUSTED_RUNNER || 'ubuntu-latest' }}
+      # Self-hosted runners only while the repository is private: the runner groups refuse public repositories, so a public run goes to GitHub-hosted runners (BOFF-36147).
+      runs-on: ${{ !github.event.repository.private && 'ubuntu-latest' || vars.LINUX_TRUSTED_RUNNER || 'ubuntu-latest' }}
       # Every plugin publishes as @vibecontrols/<repository name>; the release
       # fails if package.json says otherwise.
       package-name: '@vibecontrols/${{ github.event.repository.name }}'
@@ -90,7 +91,9 @@ jobs:
       dist-tag: ${{ inputs.dist-tag || 'preview' }}
       # oidc unless the repository variable NPM_AUTH_MODE is `token` (first publish, see above).
       auth-mode: ${{ vars.NPM_AUTH_MODE == 'token' && 'token' || 'oidc' }}
-      # A private source repository: npm rejects --provenance (E422).
+      # Only read in token mode. Under oidc npm adds provenance by itself once the
+      # repository is public and leaves it out while it is private (a private
+      # repository with --provenance is rejected with E422).
       provenance: false
       verify-command: ./node_modules/.bin/boff sanity --force
       # Dry run until the repository variable NPM_PUBLISH_ENABLED is `true` (see above).
@@ -110,7 +113,8 @@ jobs:
     permissions:
       contents: write
     with:
-      runs-on: ${{ vars.LINUX_TRUSTED_RUNNER || 'ubuntu-latest' }}
+      # Self-hosted runners only while the repository is private: the runner groups refuse public repositories, so a public run goes to GitHub-hosted runners (BOFF-36147).
+      runs-on: ${{ !github.event.repository.private && 'ubuntu-latest' || vars.LINUX_TRUSTED_RUNNER || 'ubuntu-latest' }}
       registry: npm
       package-name: ${{ needs.publish.outputs.package-name }}
       version: ${{ needs.publish.outputs.version }}
