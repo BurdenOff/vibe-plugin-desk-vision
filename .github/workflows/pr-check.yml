@@ -38,14 +38,16 @@ jobs:
       contents: read
       checks: write
     with:
-      runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
+      # Self-hosted runners only while the repository is private: the runner groups refuse public repositories, so a public run goes to GitHub-hosted runners (BOFF-36147).
+      runs-on: ${{ !github.event.repository.private && 'ubuntu-latest' || vars.LINUX_RUNNER || 'ubuntu-latest' }}
 
   security:
     uses: ./.github/workflows/ci-workflows--common-security-scan.yml
     permissions:
       contents: read
     with:
-      runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
+      # Self-hosted runners only while the repository is private: the runner groups refuse public repositories, so a public run goes to GitHub-hosted runners (BOFF-36147).
+      runs-on: ${{ !github.event.repository.private && 'ubuntu-latest' || vars.LINUX_RUNNER || 'ubuntu-latest' }}
 
   # Repository specific: the OCR path against the real Tesseract 5 of the
   # Ubuntu package, on the golden screenshots. `boff sanity` skips these tests
@@ -53,7 +55,8 @@ jobs:
   # program fail the job instead.
   ocr:
     name: OCR tests (real Tesseract)
-    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    # Self-hosted runners only while the repository is private: the runner groups refuse public repositories, so a public run goes to GitHub-hosted runners (BOFF-36147).
+    runs-on: ${{ !github.event.repository.private && 'ubuntu-latest' || vars.LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -84,7 +87,8 @@ jobs:
     name: PR Gate
     if: always()
     needs: [checks, security, ocr]
-    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    # Self-hosted runners only while the repository is private: the runner groups refuse public repositories, so a public run goes to GitHub-hosted runners (BOFF-36147).
+    runs-on: ${{ !github.event.repository.private && 'ubuntu-latest' || vars.LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions: {}
     steps:
